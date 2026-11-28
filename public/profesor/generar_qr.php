@@ -8,7 +8,54 @@ global $pdo;
 
 redirigirSiNoAutenticado();
 
-if ($_SESSION['rol'] !== 'profesor' || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+if ($_SESSION['rol'] !== 'profesor') {
+    header('Content-Type: application/json');
+    http_response_code(403);
+    echo json_encode(['ok' => false, 'error' => 'Acceso denegado']);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['accion'] ?? '') === 'rotar') {
+    $profesor_id = (int)$_SESSION['usuario_id'];
+    $sesion_id = (int)($_GET['sesion_id'] ?? 0);
+    header('Content-Type: application/json');
+    if ($sesion_id <= 0) {
+        echo json_encode(['ok' => false, 'error' => 'Sesión inválida']);
+        exit;
+    }
+
+    $stmt = $pdo->prepare("
+        SELECT id, codigo_qr, fecha, hora_expiracion
+        FROM sesiones_qr
+        WHERE id = ? AND profesor_id = ? AND activo = 1
+          AND fecha = CURDATE()
+          AND CONCAT(fecha, ' ', hora_expiracion) > NOW()
+        LIMIT 1
+    ");
+    $stmt->execute([$sesion_id, $profesor_id]);
+    $sesion_row = $stmt->fetch();
+
+    if (!$sesion_row) {
+        echo json_encode(['ok' => false, 'expirada' => true, 'error' => 'La sesión QR ha expirado']);
+        exit;
+    }
+
+    $now_rot = time();
+    $paso = QR_ROTATION_SECONDS;
+    $payload_rotativo = generarPayloadQRRotativo((int)$sesion_row['id'], $sesion_row['codigo_qr'], $now_rot, $paso);
+    $qr_svg_rot = generarQRSvg($payload_rotativo);
+    $restante = $paso - ($now_rot % $paso);
+
+    echo json_encode([
+        'ok' => true,
+        'qr_svg' => $qr_svg_rot,
+        'rotacion_segundos' => $paso,
+        'restante_rotacion' => $restante,
+    ]);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Content-Type: application/json');
     http_response_code(403);
     echo json_encode(['ok' => false, 'error' => 'Acceso denegado']);
@@ -75,27 +122,42 @@ try {
 
     $pdo->prepare("UPDATE sesiones_qr SET activo = 0 WHERE profesor_id = ? AND activo = 1")->execute([$profesor_id]);
 
+    $pdo->prepare("
+        DELETE a FROM asistencias a
+        JOIN inscripciones i ON i.id = a.inscripcion_id
+        WHERE i.curso_id = ? AND a.semana = ? AND a.fecha = ? 
+          AND (a.bloque_horario = ? OR (a.bloque_horario = '' AND ? = '')) 
+          AND a.estado = 'ausente'
+    ")->execute([$curso_id, $semana, $fecha, $bloque_horario, $bloque_horario]);
+
     $stmt = $pdo->prepare("INSERT INTO sesiones_qr (curso_id, profesor_id, codigo_qr, fecha, hora_inicio, hora_tolerancia, tolerancia_minutos, hora_expiracion, semana, bloque_horario, activo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)");
     $stmt->execute([$curso_id, $profesor_id, $codigo_qr, $fecha, $hora_inicio, $hora_tolerancia, $tolerancia_minutos, $hora_expiracion, $semana, $bloque_horario]);
 
-    $sesion_id = $pdo->lastInsertId();
+    $sesion_id = (int)$pdo->lastInsertId();
 
     registrarAuditoria($pdo, $profesor_id, 'Generar QR', "Curso ID: $curso_id, Semana: $semana, Sesion QR ID: $sesion_id");
 
+    $paso = QR_ROTATION_SECONDS;
+    $payload_rotativo = generarPayloadQRRotativo($sesion_id, $codigo_qr, $now, $paso);
+    $qr_svg = generarQRSvg($payload_rotativo);
+
     require_once __DIR__ . '/../../includes/phpqrcode/qrlib.php';
     ob_start();
-    QRcode::png($codigo_qr, false, QR_ECLEVEL_L, 6);
+    QRcode::png($payload_rotativo, false, QR_ECLEVEL_L, 6);
     $img_bytes = ob_get_clean();
     $qr_url = 'data:image/png;base64,' . base64_encode($img_bytes);
 
     header('Content-Type: application/json');
     echo json_encode([
         'ok' => true,
+        'qr_svg' => $qr_svg,
         'qr_url' => $qr_url,
         'codigo' => $codigo_qr,
         'bloque_horario' => $bloque_horario,
         'expiracion_segundos' => $expiracion_segundos,
         'tolerancia_segundos' => $tolerancia_segundos,
+        'rotacion_segundos' => $paso,
+        'restante_rotacion' => $paso - ($now % $paso),
         'sesion_id' => $sesion_id,
     ]);
 } catch (Throwable $e) {

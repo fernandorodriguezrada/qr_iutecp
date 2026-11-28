@@ -133,21 +133,44 @@ if (empty($codigo_qr)) {
     exit;
 }
 
-$stmt = $pdo->prepare("
-    SELECT sq.id, sq.curso_id, sq.semana, sq.bloque_horario, sq.hora_inicio, sq.hora_tolerancia, sq.hora_expiracion, sq.fecha, sq.activo,
-           c.nombre as curso_nombre, c.codigo as curso_codigo
-    FROM sesiones_qr sq
-    JOIN cursos c ON c.id = sq.curso_id
-    WHERE sq.codigo_qr = ?
-");
-$stmt->execute([$codigo_qr]);
-$sesion = $stmt->fetch();
+$sesion = null;
+$es_rotativo = (bool)preg_match('/^QR1:(\d+):(\d+):([a-f0-9]{16})$/', $codigo_qr, $qr_match);
 
-if (!$sesion) {
+if ($es_rotativo) {
+    $sesion_id_qr = (int)$qr_match[1];
+    $stmt = $pdo->prepare("
+        SELECT sq.id, sq.curso_id, sq.codigo_qr, sq.semana, sq.bloque_horario, sq.hora_inicio, sq.hora_tolerancia, sq.hora_expiracion, sq.fecha, sq.activo,
+               c.nombre as curso_nombre, c.codigo as curso_codigo
+        FROM sesiones_qr sq
+        JOIN cursos c ON c.id = sq.curso_id
+        WHERE sq.id = ?
+    ");
+    $stmt->execute([$sesion_id_qr]);
+    $sesion = $stmt->fetch();
+
+    if (!$sesion) {
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => false, 'error' => 'Código QR no válido']);
+        exit;
+    }
+
+    $validacion = validarPayloadQRRotativo($codigo_qr, (int)$sesion['id'], $sesion['codigo_qr']);
+    if (!$validacion['valido']) {
+        header('Content-Type: application/json');
+        if ($validacion['motivo'] === 'rotado') {
+            echo json_encode(['ok' => false, 'error' => 'Este código QR ya caducó. Escanea el código actual en la pantalla del profesor.']);
+        } else {
+            echo json_encode(['ok' => false, 'error' => 'Código QR no válido']);
+        }
+        exit;
+    }
+} else {
     header('Content-Type: application/json');
     echo json_encode(['ok' => false, 'error' => 'Código QR no válido']);
     exit;
 }
+
+$codigo_qr_canonico = $sesion['codigo_qr'];
 
 if (!$sesion['activo']) {
     header('Content-Type: application/json');
@@ -171,7 +194,7 @@ if ($hora_actual < $sesion['hora_inicio'] || $hora_actual > $sesion['hora_expira
 }
 
 $periodo_escaner = obtenerPeriodoActual();
-$stmt = $pdo->prepare("SELECT id, semana, fecha, bloque_horario FROM sesiones_qr WHERE curso_id = ? AND id != ? AND CONCAT(fecha, ' ', hora_expiracion) <= NOW()");
+$stmt = $pdo->prepare("SELECT id, semana, fecha, bloque_horario FROM sesiones_qr WHERE curso_id = ? AND id != ? AND activo = 1 AND CONCAT(fecha, ' ', hora_expiracion) <= NOW()");
 $stmt->execute([$sesion['curso_id'], $sesion['id']]);
 foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $expirada) {
     $pdo->prepare("UPDATE sesiones_qr SET activo = 0 WHERE id = ?")->execute([$expirada['id']]);
@@ -227,10 +250,10 @@ if ($asistencia_existente) {
         exit;
     }
     $stmt = $pdo->prepare("UPDATE asistencias SET estado = ?, hora_escaneo = ?, qr_code = ?, bloque_horario = ? WHERE id = ?");
-    $stmt->execute([$nuevo_estado, $hora_actual, $codigo_qr, $sesion['bloque_horario'], $asistencia_existente['id']]);
+    $stmt->execute([$nuevo_estado, $hora_actual, $codigo_qr_canonico, $sesion['bloque_horario'], $asistencia_existente['id']]);
 } else {
     $stmt = $pdo->prepare("INSERT INTO asistencias (inscripcion_id, semana, fecha, bloque_horario, hora_escaneo, estado, qr_code) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    $stmt->execute([$inscripcion['id'], $sesion['semana'], $fecha_actual, $sesion['bloque_horario'], $hora_actual, $nuevo_estado, $codigo_qr]);
+    $stmt->execute([$inscripcion['id'], $sesion['semana'], $fecha_actual, $sesion['bloque_horario'], $hora_actual, $nuevo_estado, $codigo_qr_canonico]);
 }
 
 registrarAuditoria($pdo, $estudiante_id, 'Escaneo QR', "Curso: {$sesion['curso_nombre']} ({$sesion['curso_codigo']}), Semana: {$sesion['semana']}, Estado: $nuevo_estado");

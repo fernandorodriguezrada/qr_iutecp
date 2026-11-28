@@ -19,8 +19,9 @@ if ($_SESSION["rol"] !== "estudiante") {
 }
 
 $estudiante_id = (int) $_SESSION["usuario_id"];
-$periodo = obtenerPeriodoActual();
-$semana_actual = obtenerSemanaActual($estudiante_id);
+$estado_periodo = obtenerEstadoPeriodo();
+$periodo = $estado_periodo['periodo'];
+$semana_actual = $estado_periodo['semana'];
 
 $stmt = $pdo->prepare("
     SELECT c.id, c.nombre, c.codigo, c.seccion, c.horario, c.aula, c.trayecto, c.creditos,
@@ -30,7 +31,7 @@ $stmt = $pdo->prepare("
     FROM inscripciones i
     JOIN cursos c ON c.id = i.curso_id
     JOIN carreras cr ON cr.id = c.carrera_id
-    JOIN usuarios u ON u.id = c.profesor_id
+    LEFT JOIN usuarios u ON u.id = c.profesor_id
     WHERE i.estudiante_id = ? AND i.periodo = ? AND c.activo = 1
     ORDER BY cr.nombre, c.nombre
 ");
@@ -236,9 +237,8 @@ if (
                 </div>
             <?php else: ?>
             <?php foreach ($cursos as $c): ?>
-            <div style="font-size:15px;font-weight:bold;color:var(--primary);margin:18px 0 10px 0;letter-spacing:0.3px;"><?= htmlspecialchars(
-                $c["profesor_nombre"],
-            ) ?><?= $c["seccion"] ? " - " . htmlspecialchars($c["seccion"]) : "" ?><?= $c["trayecto"] ? " - Nivel " . nivelRomano((int)$c["trayecto"]) : "" ?></div>
+            <?php $prof_nombre = !empty($c["profesor_nombre"]) ? htmlspecialchars($c["profesor_nombre"]) : "Profesor por asignar"; ?>
+            <div style="font-size:15px;font-weight:bold;color:var(--primary);margin:18px 0 10px 0;letter-spacing:0.3px;"><?= $prof_nombre ?><?= $c["seccion"] ? " - " . htmlspecialchars($c["seccion"]) : "" ?><?= $c["trayecto"] ? " - Nivel " . nivelRomano((int)$c["trayecto"]) : "" ?></div>
             <details class="class-accordion">
                 <summary style="font-size:15px;font-weight:bold;color:var(--primary);"><?= htmlspecialchars(
                     $c["nombre"],
@@ -324,8 +324,13 @@ if (
         <div class="card" style="margin-bottom:16px;padding:16px;border:1px solid var(--border-color);border-radius:4px;background:#fff;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
                 <span style="font-weight:bold;color:var(--primary);font-size:14.5px;">Período <?= htmlspecialchars($periodo) ?></span>
-                <span style="font-size:12.5px;font-weight:bold;color:var(--primary);background:#e8eaf6;padding:3px 8px;border-radius:4px;">Semana <?= $semanas_transcurridas ?> de <?= $total_semanas ?></span>
+                <span style="font-size:12.5px;font-weight:bold;color:<?= $estado_periodo['pausado'] ? '#b91c1c' : 'var(--primary)' ?>;background:<?= $estado_periodo['pausado'] ? '#fee2e2' : '#e8eaf6' ?>;padding:3px 8px;border-radius:4px;"><?= $estado_periodo['pausado'] ? '⏸️ ' : '' ?>Semana <?= $semanas_transcurridas ?> de <?= $total_semanas ?></span>
             </div>
+            <?php if ($estado_periodo['pausado']): ?>
+            <div style="font-size:12px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:4px;padding:7px 10px;margin-bottom:8px;">
+                ⏸️ Cuatrimestre en pausa temporal<?= !empty($estado_periodo['pausa_activa']['motivo']) ? ': ' . htmlspecialchars($estado_periodo['pausa_activa']['motivo']) : '' ?>.
+            </div>
+            <?php endif; ?>
             <div style="width:100%;background:#e2e8f0;height:8px;border-radius:4px;overflow:hidden;margin-bottom:8px;">
                 <div style="width:<?= $porcentaje_avance_periodo ?>%;background:var(--primary);height:100%;transition:width 0.4s ease;"></div>
             </div>
@@ -868,7 +873,7 @@ var cameraStreamResolve = null;
 function iniciarCamara() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-            alert('Por seguridad del navegador (Brave/Chrome), el acceso a la cámara requiere HTTPS o localhost.\n\nPara usar la cámara:\n• En la laptop: usa https://qr-iutecp.ddev.site o http://localhost:8080\n• En el teléfono: usa https://192.168.10.9:8443');
+            alert('El acceso a la cámara requiere conexión segura (HTTPS).\n\nAsegúrate de ingresar usando https://');
         } else {
             alert('Tu navegador no soporta acceso a la cámara o los permisos están bloqueados.');
         }

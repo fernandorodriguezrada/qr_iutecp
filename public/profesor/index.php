@@ -14,8 +14,9 @@ if ($_SESSION['rol'] !== 'profesor') {
 }
 
 $profesor_id = $_SESSION['usuario_id'];
-$periodo = obtenerPeriodoActual();
-$semana_actual = obtenerSemanaActual();
+$estado_periodo = obtenerEstadoPeriodo();
+$periodo = $estado_periodo['periodo'];
+$semana_actual = $estado_periodo['semana'];
 
 $pass_msg = '';
 $pass_error = '';
@@ -118,21 +119,13 @@ $stmt_activa->execute([$profesor_id]);
 $sesion_activa = $stmt_activa->fetch();
 
 if ($sesion_activa) {
-    require_once __DIR__ . '/../../includes/phpqrcode/qrlib.php';
-    $cache_dir = __DIR__ . '/../../includes/phpqrcode/cache/';
-    $qr_filename = 'qr_' . $sesion_activa['id'] . '.png';
-    $qr_filepath = $cache_dir . $qr_filename;
-    if (!file_exists($qr_filepath)) {
-        QRcode::png($sesion_activa['codigo_qr'], $qr_filepath, QR_ECLEVEL_L, 6);
-    }
-    if (file_exists($qr_filepath)) {
-        $qr_data_url = 'data:image/png;base64,' . base64_encode(file_get_contents($qr_filepath));
-    } else {
-        $qr_data_url = '/includes/phpqrcode/cache/' . $qr_filename . '?v=' . time();
-    }
+    $now = time();
+    $qr_rotacion_segundos = QR_ROTATION_SECONDS;
+    $qr_restante_rotacion = $qr_rotacion_segundos - ($now % $qr_rotacion_segundos);
+    $payload_inicial = generarPayloadQRRotativo((int)$sesion_activa['id'], $sesion_activa['codigo_qr'], $now, $qr_rotacion_segundos);
+    $qr_svg = generarQRSvg($payload_inicial);
 
     header('Content-Type: text/html; charset=UTF-8');
-    $now = time();
     $exp_time = strtotime($sesion_activa['fecha'] . ' ' . $sesion_activa['hora_expiracion']);
     $tol_time = !empty($sesion_activa['hora_tolerancia']) ? strtotime($sesion_activa['fecha'] . ' ' . $sesion_activa['hora_tolerancia']) : $exp_time;
 
@@ -381,10 +374,11 @@ foreach ($cursos as $c) {
             </div>
 
             <div id="qr-image" style="width:185px;height:185px;margin:0 auto 12px;border:1px solid var(--border-color);display:flex;align-items:center;justify-content:center;background:#fff;padding:6px;">
-                <?= $sesion_activa ? '<img src="' . $qr_data_url . '" alt="QR" style="width:100%;height:100%;object-fit:contain;" />' : '' ?>
+                <?= $sesion_activa ? $qr_svg : '' ?>
             </div>
 
-            <div class="timer" id="qr-timer" style="font-size:1.3rem;font-weight:bold;color:var(--primary);margin-bottom:12px">Expira en 05:00</div>
+            <div class="timer" id="qr-timer" style="font-size:1.3rem;font-weight:bold;color:var(--primary);margin-bottom:6px">Expira en 05:00</div>
+            <div id="qr-rotacion-info" style="font-size:11.5px;color:#64748b;margin-bottom:12px;">Código dinámico · se actualiza cada <?= (int)QR_ROTATION_SECONDS ?>s</div>
 
             <div id="qr-estudiantes-container" style="margin-top:14px;text-align:left;border-top:1px solid var(--border-color);padding-top:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding:0 2px;">
@@ -501,8 +495,13 @@ foreach ($cursos as $c) {
             <div class="card" style="margin-bottom:16px;padding:16px;border:1px solid var(--border-color);border-radius:4px;background:#fff;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
                     <span style="font-weight:bold;color:var(--primary);font-size:14.5px;">Período <?= htmlspecialchars($periodo) ?></span>
-                    <span style="font-size:12.5px;font-weight:bold;color:var(--primary);background:#e8eaf6;padding:3px 8px;border-radius:4px;">Semana <?= $semanas_transcurridas ?> de <?= $total_semanas ?></span>
+                    <span style="font-size:12.5px;font-weight:bold;color:<?= $estado_periodo['pausado'] ? '#b91c1c' : 'var(--primary)' ?>;background:<?= $estado_periodo['pausado'] ? '#fee2e2' : '#e8eaf6' ?>;padding:3px 8px;border-radius:4px;"><?= $estado_periodo['pausado'] ? '⏸️ ' : '' ?>Semana <?= $semanas_transcurridas ?> de <?= $total_semanas ?></span>
                 </div>
+                <?php if ($estado_periodo['pausado']): ?>
+                <div style="font-size:12px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:4px;padding:7px 10px;margin-bottom:8px;">
+                    ⏸️ Cuatrimestre en pausa temporal<?= !empty($estado_periodo['pausa_activa']['motivo']) ? ': ' . htmlspecialchars($estado_periodo['pausa_activa']['motivo']) : '' ?>.
+                </div>
+                <?php endif; ?>
                 <div style="width:100%;background:#e2e8f0;height:8px;border-radius:4px;overflow:hidden;margin-bottom:8px;">
                     <div style="width:<?= $porcentaje_avance_periodo ?>%;background:var(--primary);height:100%;transition:width 0.4s ease;"></div>
                 </div>
@@ -1004,7 +1003,11 @@ function ejecutarGenerarQR(bloqueHorario) {
             codigoQRActivo = r.codigo || '';
             cursoQRActivo = cursoId;
 
-            document.getElementById('qr-image').innerHTML = '<img src="' + r.qr_url + '" alt="QR" style="width:100%;height:100%;object-fit:contain;" />';
+            if (r.qr_svg) {
+                document.getElementById('qr-image').innerHTML = r.qr_svg;
+            } else {
+                document.getElementById('qr-image').innerHTML = '<img src="' + r.qr_url + '" alt="QR" style="width:100%;height:100%;object-fit:contain;" />';
+            }
 
             document.getElementById('active-materia-title').textContent = nombreCurso;
             var bloqueStr = r.bloque_horario ? ' (' + r.bloque_horario + ')' : '';
@@ -1026,6 +1029,7 @@ function ejecutarGenerarQR(bloqueHorario) {
             var segundos = r.expiracion_segundos || 1200;
             var segTol = r.tolerancia_segundos || 600;
             mostrarTemporizador(segundos, segTol);
+            iniciarRotacionQR(sesionActivaId, r.rotacion_segundos || <?= (int)QR_ROTATION_SECONDS ?>, r.restante_rotacion || <?= (int)QR_ROTATION_SECONDS ?>);
             iniciarConteoEnVivo(cursoId);
         } catch(e) {
             if (btn) btn.textContent = 'Generar QR';
@@ -1051,6 +1055,58 @@ function escapeHtml(str) {
 }
 
 var liveConteoInterval = null;
+var qrRotacionTimer = null;
+
+function detenerRotacionQR() {
+    if (qrRotacionTimer) {
+        clearTimeout(qrRotacionTimer);
+        qrRotacionTimer = null;
+    }
+}
+
+function iniciarRotacionQR(sesionId, intervaloSegundos, restanteInicial) {
+    detenerRotacionQR();
+    if (!sesionId || !qrActivo) return;
+    var paso = intervaloSegundos || <?= (int)QR_ROTATION_SECONDS ?>;
+    var espera = Math.max(1, restanteInicial || paso) * 1000 + 250;
+
+    function solicitarRotacion() {
+        if (!qrActivo || !sesionActivaId || sesionActivaId !== sesionId) {
+            detenerRotacionQR();
+            return;
+        }
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', 'generar_qr.php?accion=rotar&sesion_id=' + encodeURIComponent(sesionId), true);
+        xhr.onload = function() {
+            if (!qrActivo || sesionActivaId !== sesionId) return;
+            if (xhr.status === 200) {
+                try {
+                    var r = JSON.parse(xhr.responseText);
+                    if (r.ok && r.qr_svg) {
+                        var imgEl = document.getElementById('qr-image');
+                        if (imgEl) imgEl.innerHTML = r.qr_svg;
+                        var prox = Math.max(1, r.restante_rotacion || r.rotacion_segundos || paso) * 1000 + 250;
+                        qrRotacionTimer = setTimeout(solicitarRotacion, prox);
+                        return;
+                    }
+                    if (r.expirada) {
+                        detenerRotacionQR();
+                        return;
+                    }
+                } catch(e) {}
+            }
+            qrRotacionTimer = setTimeout(solicitarRotacion, paso * 1000);
+        };
+        xhr.onerror = function() {
+            if (qrActivo && sesionActivaId === sesionId) {
+                qrRotacionTimer = setTimeout(solicitarRotacion, paso * 1000);
+            }
+        };
+        xhr.send();
+    }
+
+    qrRotacionTimer = setTimeout(solicitarRotacion, espera);
+}
 
 function renderizarEstudiantesGrid(container, estudiantes) {
     if (!container) return;
@@ -1149,6 +1205,7 @@ function mostrarTemporizador(segundos, segundosTolerancia) {
             if (btn) btn.textContent = 'Generar QR';
 
             if (qrInterval) clearInterval(qrInterval);
+            detenerRotacionQR();
             detenerConteoEnVivo();
             if (cursoQRActivo) {
                 var cId = cursoQRActivo;
@@ -1277,6 +1334,8 @@ function cancelarQR() {
         true,
         function() {
             if (qrInterval) clearInterval(qrInterval);
+            detenerRotacionQR();
+            detenerConteoEnVivo();
             qrActivo = false;
 
             var xhr = new XMLHttpRequest();
@@ -2268,6 +2327,7 @@ document.addEventListener('DOMContentLoaded', function() {
     var btn = document.getElementById('btn-generar-qr');
     if (btn) btn.textContent = 'Ver QR Activo';
     mostrarTemporizador(<?= (int)$qr_activo_segundos ?>, <?= (int)$qr_tolerancia_segundos ?>);
+    iniciarRotacionQR(sesionActivaId, <?= (int)$qr_rotacion_segundos ?>, <?= (int)$qr_restante_rotacion ?>);
     if (cursoQRActivo) iniciarConteoEnVivo(cursoQRActivo);
     <?php endif; ?>
 });

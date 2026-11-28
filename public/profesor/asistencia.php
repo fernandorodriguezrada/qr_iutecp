@@ -27,6 +27,7 @@ function limpiarSesionesExpiradas($pdo, $curso_id, $periodo) {
         SELECT id, semana, fecha, bloque_horario 
         FROM sesiones_qr 
         WHERE curso_id = ? 
+          AND activo = 1
           AND CONCAT(fecha, ' ', hora_expiracion) <= NOW()
     ");
     $stmt->execute([$curso_id]);
@@ -99,6 +100,9 @@ if ($accion === 'conteo_en_vivo' && $curso_id > 0) {
 
     foreach ($alumnos as $al) {
         $est = $map[$al['inscripcion_id']] ?? 'pendiente';
+        if (!empty($ses['activo']) && $est === 'ausente') {
+            $est = 'pendiente';
+        }
         if ($est === 'presente' || $est === 'tarde' || $est === 'justificado') {
             $total_registrados++;
         }

@@ -107,16 +107,38 @@ ddev exec php bin/seed.php
 * **Localhost:** `http://localhost:8080`
 * **Gestor de BD (Adminer):** `https://qr-iutecp.ddev.site:9101`
 
-### Comandos útiles:
+### Comandos rápidos de alternancia de entorno:
 ```bash
-ddev status      # Ver estado de los servicios
-ddev mysql       # Conectar a la base de datos por terminal
-ddev stop        # Detener contenedores
+./bin/mode-dev.sh            # Apaga demo/túneles e inicia DDEV local
+./bin/mode-demo.sh           # Apaga DDEV, levanta producción local + Cloudflare Quick Tunnel HTTPS temporal
+./bin/mode-demo.sh --local   # Igual que mode-demo pero solo en red local/hotspot (sin túnel)
+ddev status                  # Ver estado de los servicios DDEV
+ddev mysql                   # Conectar a la base de datos por terminal
+ddev stop                    # Detener contenedores DDEV
 ```
 
 ---
 
-## 🏛️ Despliegue Autónomo en Producción (Red Local IUTECP)
+## 🌐 Despliegue en Producción Web (Cloudflare Tunnel + Dominio Propio)
+
+Para alojar el sistema en una PC encendida en el IUTECP con el dominio oficial de la universidad **sin abrir puertos en el router y con costo de hosting $0**:
+
+1. En **Cloudflare Zero Trust → Networks → Tunnels**, crea un túnel y configura el *Public Hostname* de tu dominio apuntando al servicio interno **`http://web:80`**.
+2. Crea el archivo de secretos a partir de la plantilla:
+   ```bash
+   cp .env.web.example .env.web
+   # Edita .env.web con contraseñas fuertes de BD y tu CLOUDFLARE_TUNNEL_TOKEN
+   ```
+3. Levanta la pila web (MariaDB 11.8 + PHP-FPM + Nginx endurecido + `cloudflared`):
+   ```bash
+   ./deploy/setup_web_tunnel.sh
+   ```
+
+> **Seguridad web activa:** HTTPS automático vía Cloudflare, rotación anti-suplantación del código QR cada 15 segundos (`QR_ROTATION_SECONDS`), límite de intentos en login y escaneo, bloqueo de `/seed/` y auditoría con IP real (`CF-Connecting-IP`).
+
+---
+
+## 🏛️ Despliegue Alternativo en Red Local (Sin Internet)
 
 Para desplegar el sistema en un servidor o PC institucional conectado a la red local del instituto **sin depender de internet externo ni de DDEV**:
 

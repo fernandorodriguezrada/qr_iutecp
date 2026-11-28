@@ -2,12 +2,63 @@
 require_once __DIR__ . "/includes/header.php";
 global $pdo;
 
+function asignarCursoASeccion(PDO $pdo, int $curso_id, int $profesor_id, string $seccion): bool {
+    $check = $pdo->prepare("SELECT id, nombre, codigo, carrera_id, seccion, aula, horario, trayecto, creditos, tipo FROM cursos WHERE id = ? AND activo = 1");
+    $check->execute([$curso_id]);
+    $curso = $check->fetch(PDO::FETCH_ASSOC);
+    if (!$curso) {
+        return false;
+    }
+
+    $seccion_norm = strtoupper(trim($seccion));
+    if ($seccion_norm === '') {
+        $pdo->prepare("UPDATE cursos SET profesor_id = ? WHERE id = ?")->execute([$profesor_id, $curso_id]);
+        return true;
+    }
+
+    $seccion_actual = trim((string)($curso['seccion'] ?? ''));
+    if ($seccion_actual === '' || strcasecmp($seccion_actual, $seccion_norm) === 0) {
+        $pdo->prepare("UPDATE cursos SET profesor_id = ?, seccion = ? WHERE id = ?")->execute([$profesor_id, $seccion_norm, $curso_id]);
+        return true;
+    }
+
+    $codigo = trim((string)($curso['codigo'] ?? ''));
+    if ($codigo !== '') {
+        $stmt_dup = $pdo->prepare("SELECT id FROM cursos WHERE codigo = ? AND carrera_id = ? AND seccion = ? AND activo = 1 LIMIT 1");
+        $stmt_dup->execute([$codigo, $curso['carrera_id'], $seccion_norm]);
+    } else {
+        $stmt_dup = $pdo->prepare("SELECT id FROM cursos WHERE nombre = ? AND carrera_id = ? AND seccion = ? AND activo = 1 LIMIT 1");
+        $stmt_dup->execute([$curso['nombre'], $curso['carrera_id'], $seccion_norm]);
+    }
+    $existente_id = $stmt_dup->fetchColumn();
+    if ($existente_id) {
+        $pdo->prepare("UPDATE cursos SET profesor_id = ? WHERE id = ?")->execute([$profesor_id, (int)$existente_id]);
+        return true;
+    }
+
+    $stmt_ins = $pdo->prepare("
+        INSERT INTO cursos (nombre, codigo, carrera_id, profesor_id, aula, seccion, horario, trayecto, creditos, tipo, activo)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ");
+    $stmt_ins->execute([
+        $curso['nombre'],
+        $curso['codigo'],
+        $curso['carrera_id'],
+        $profesor_id,
+        $curso['aula'],
+        $seccion_norm,
+        $curso['horario'],
+        (int)$curso['trayecto'],
+        (int)$curso['creditos'],
+        $curso['tipo'] ?: 'Obligatoria',
+    ]);
+    return true;
+}
+
 $mensaje = $_GET["msg"] ?? "";
 $error = $_GET["error"] ?? "";
 
-require_once __DIR__ . "/../../includes/academico.php";
-
-$periodo_actual = obtenerPeriodoActual();
+$periodo_actual = $nav_periodo_activo;
 
 $carreras = obtenerCarreras($pdo);
 $profesores = $pdo
@@ -39,12 +90,27 @@ $cursos_con_profesor = $pdo
     )
     ->fetchAll();
 
-$total_usuarios = $pdo
-    ->query("SELECT COUNT(*) FROM usuarios WHERE rol != 'admin'")
+$total_usuarios = (int)$pdo
+    ->query("SELECT COUNT(*) FROM usuarios WHERE rol != 'admin' AND activo = 1")
     ->fetchColumn();
-$total_cursos = $pdo
+$total_estudiantes_activos = (int)$pdo
+    ->query("SELECT COUNT(*) FROM usuarios WHERE rol = 'estudiante' AND activo = 1")
+    ->fetchColumn();
+$total_profesores_activos = (int)$pdo
+    ->query("SELECT COUNT(*) FROM usuarios WHERE rol = 'profesor' AND activo = 1")
+    ->fetchColumn();
+$total_admins_activos = (int)$pdo
+    ->query("SELECT COUNT(*) FROM usuarios WHERE rol = 'admin' AND activo = 1")
+    ->fetchColumn();
+$total_cursos = (int)$pdo
     ->query("SELECT COUNT(*) FROM cursos WHERE activo = 1")
     ->fetchColumn();
+$total_cursos_sin_prof = (int)$pdo
+    ->query("SELECT COUNT(*) FROM cursos WHERE activo = 1 AND profesor_id IS NULL")
+    ->fetchColumn();
+$stmt_insc_count = $pdo->prepare("SELECT COUNT(*) FROM inscripciones WHERE periodo = ?");
+$stmt_insc_count->execute([$periodo_actual]);
+$total_inscripciones_periodo = (int)$stmt_insc_count->fetchColumn();
 
 $estudiantes = $pdo
     ->query(
@@ -88,7 +154,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
         if (empty($cedula) || empty($nombre) || empty($rol)) {
             $error = "campos_requeridos";
         } elseif (
-            ($rol === "profesor" || $rol === "estudiante") &&
+            $rol === "estudiante" &&
             empty($carrera_id)
         ) {
             $error = "carrera_requerida";
@@ -105,9 +171,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                     date("Y-m-d"),
                 );
                 $hash = password_hash($password_temp, PASSWORD_DEFAULT);
-                $es_nuevo = ($_POST['es_nuevo_ingreso'] ?? '') === '1' ? 1 : 0;
                 $stmt = $pdo->prepare(
-                    "INSERT INTO usuarios (cedula, username, nombre_completo, email, telefono, carrera_id, rol, password_hash, password_temporal, es_nuevo_ingreso, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?)",
+                    "INSERT INTO usuarios (cedula, username, nombre_completo, email, telefono, carrera_id, rol, password_hash, password_temporal, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?)",
                 );
                 $stmt->execute([
                     $cedula,
@@ -118,10 +183,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                     $carrera_id,
                     $rol,
                     $hash,
-                    $es_nuevo,
                     $_SESSION["usuario_id"],
                 ]);
-                $nuevo_id = $pdo->lastInsertId();
                 $detalle = "Cédula: $cedula, Nombre: $nombre, Rol: $rol";
                 if ($carrera_id) {
                     $detalle .= ", Carrera ID: $carrera_id";
@@ -132,28 +195,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                     "Crear usuario",
                     $detalle,
                 );
-                if ($rol === "estudiante" && $carrera_id) {
-                    $stmt_cursos = $pdo->prepare(
-                        "SELECT id FROM cursos WHERE carrera_id = ? AND activo = 1",
-                    );
-                    $stmt_cursos->execute([$carrera_id]);
-                    $cursos_ids = $stmt_cursos->fetchAll(PDO::FETCH_COLUMN);
-                    $periodo = obtenerPeriodoActual();
-                    $stmt_ins = $pdo->prepare(
-                        "INSERT INTO inscripciones (estudiante_id, curso_id, periodo) VALUES (?, ?, ?)",
-                    );
-                    foreach ($cursos_ids as $curso_id) {
-                        $stmt_ins->execute([$nuevo_id, $curso_id, $periodo]);
-                    }
-                    registrarAuditoria(
-                        $pdo,
-                        $_SESSION["usuario_id"],
-                        "Auto-inscribir estudiante",
-                        "Usuario ID: $nuevo_id, Cursos: " .
-                            count($cursos_ids) .
-                            ", Periodo: $periodo",
-                    );
-                }
                 $_SESSION["flash_password"] = $password_temp;
                 header(
                     "Location: usuarios.php?msg=creado&cedula=" .
@@ -241,17 +282,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                 $asignados = 0;
                 $errores_asignar = [];
                 foreach ($cursos_ids as $curso_id) {
-                    $check = $pdo->prepare("SELECT id, nombre FROM cursos WHERE id = ? AND activo = 1");
-                    $check->execute([$curso_id]);
-                    $curso = $check->fetch();
-                    if (!$curso) {
+                    if (!asignarCursoASeccion($pdo, (int)$curso_id, $profesor_id, $seccion)) {
                         $errores_asignar[] = "Curso ID $curso_id no existe";
                         continue;
-                    }
-                    if ($seccion) {
-                        $pdo->prepare("UPDATE cursos SET profesor_id = ?, seccion = ? WHERE id = ?")->execute([$profesor_id, $seccion, $curso_id]);
-                    } else {
-                        $pdo->prepare("UPDATE cursos SET profesor_id = ? WHERE id = ?")->execute([$profesor_id, $curso_id]);
                     }
                     $asignados++;
                 }
@@ -276,11 +309,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
 
     if ($_POST["accion"] === "crear_curso") {
         $nombre = limpiarInput($_POST["nombre"] ?? "");
-        $codigo = limpiarInput($_POST["codigo"] ?? "");
+        $codigo = strtoupper(limpiarInput($_POST["codigo"] ?? ""));
         $carrera_id = $_POST["carrera_id"] ?? null;
         $profesor_id = $_POST["profesor_id"] ?? null;
+        $trayecto = max(1, min(6, (int)($_POST["trayecto"] ?? 1)));
         $aula = limpiarInput($_POST["aula"] ?? "");
-        $seccion = limpiarInput($_POST["seccion"] ?? "");
+        $seccion = strtoupper(limpiarInput($_POST["seccion"] ?? ""));
         $horario = limpiarInput($_POST["horario"] ?? "");
         if ($carrera_id === "") {
             $carrera_id = null;
@@ -289,11 +323,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
             $profesor_id = null;
         }
 
-        if (empty($nombre) || empty($profesor_id) || empty($carrera_id)) {
+        if (empty($nombre) || empty($carrera_id)) {
             $error = "campos_requeridos_curso";
         } else {
             $stmt = $pdo->prepare(
-                "INSERT INTO cursos (nombre, codigo, carrera_id, profesor_id, aula, seccion, horario) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO cursos (nombre, codigo, carrera_id, profesor_id, aula, seccion, horario, trayecto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             );
             $stmt->execute([
                 $nombre,
@@ -303,8 +337,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                 $aula,
                 $seccion,
                 $horario,
+                $trayecto,
             ]);
-            $detalle = "Curso: $nombre, Carrera ID: $carrera_id, Profesor ID: $profesor_id, Aula: $aula";
+            $detalle = "Curso: $nombre, Carrera ID: $carrera_id, Nivel: $trayecto" . ($seccion ? ", Sección: $seccion" : "") . ($profesor_id ? ", Profesor ID: $profesor_id" : ", Sin profesor") . ($aula ? ", Aula: $aula" : "");
             registrarAuditoria(
                 $pdo,
                 $_SESSION["usuario_id"],
@@ -580,7 +615,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
     font-size: 14px;
     color: var(--text-dark);
 }
-.modal-card input,
+.modal-card input:not([type="checkbox"]):not([type="radio"]),
 .modal-card select {
     width: 100%;
     padding: 10px;
@@ -590,11 +625,21 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
     font-size: 14px;
     box-sizing: border-box;
 }
-.modal-card input:focus,
+.modal-card input:not([type="checkbox"]):not([type="radio"]):focus,
 .modal-card select:focus {
     outline: none;
     border-color: var(--accent);
     box-shadow: 0 0 5px rgba(255, 224, 1, 0.5);
+}
+.modal-card input[type="checkbox"],
+.modal-card input[type="radio"] {
+    width: 18px !important;
+    height: 18px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    cursor: pointer;
+    accent-color: var(--primary);
+    flex-shrink: 0;
 }
 .modal-card .btn {
     width: 100%;
@@ -604,7 +649,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
 
 
 <div id="admin-management">
-    <h2 style="color:var(--primary);margin-bottom:20px">Gestión de Entidades</h2>
+    <div class="admin-page-header">
+        <div>
+            <h2>Gestión de Entidades</h2>
+            <p>Administra usuarios, materias, asignaciones docentes e inscripciones del período <?= htmlspecialchars($periodo_actual) ?></p>
+        </div>
+    </div>
 
     <?php if ($mensaje === "creado"): ?>
     <div style="background:#d4edda;color:#155724;padding:15px;border-radius:4px;margin-bottom:20px;border:1px solid #c3e6cb;">
@@ -617,12 +667,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                 $_SESSION["flash_password"] ?? "",
             ) ?></strong>
         </span>
-        <p style="font-size:12px;margin-top:5px;color:#856404;">⚠️ Anote esta contraseña, no se mostrará de nuevo.</p>
+        <p style="font-size:12px;margin-top:5px;color:#5c4300;">⚠️ Anote esta contraseña, no se mostrará de nuevo.</p>
     </div>
     <?php unset($_SESSION["flash_password"]); ?>
     <?php elseif ($mensaje === "curso_creado"): ?>
     <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">
-        ✓ Curso creado exitosamente.
+        ✓ Materia creada exitosamente.
     </div>
     <?php elseif ($mensaje === "inscrito"): ?>
     <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">
@@ -630,75 +680,108 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
     </div>
     <?php elseif ($mensaje === "curso_asignado"): ?>
     <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">
-        ✓ Curso asignado exitosamente.
+        ✓ Materia asignada exitosamente.
     </div>
     <?php elseif ($error === "campos_requeridos"): ?>
     <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Complete todos los campos obligatorios.</div>
     <?php elseif ($error === "carrera_requerida"): ?>
-    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Debe seleccionar una carrera para estudiantes y profesores.</div>
+    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Debe seleccionar una carrera para estudiantes.</div>
     <?php elseif ($error === "cedula_existe"): ?>
     <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Ya existe un usuario con esa cédula.</div>
     <?php elseif ($error === "campos_requeridos_curso"): ?>
-    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Complete nombre del curso, carrera y profesor asignado.</div>
+    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Complete nombre de la materia, carrera y profesor asignado.</div>
     <?php elseif ($error === "campos_requeridos_inscribir"): ?>
-    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione un estudiante, un curso y un periodo.</div>
+    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione un estudiante, una materia y un periodo.</div>
     <?php elseif ($error === "estudiante_no_existe"): ?>
     <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">El estudiante seleccionado no existe o está inactivo.</div>
     <?php elseif ($error === "ya_inscrito"): ?>
     <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">El estudiante ya está inscrito en esta materia para el periodo seleccionado.</div>
     <?php elseif ($error === "campos_requeridos_asignar"): ?>
-    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione un curso y un profesor.</div>
+    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione una materia y un profesor.</div>
     <?php elseif ($error === "curso_no_existe"): ?>
-    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">El curso seleccionado no existe o está inactivo.</div>
+    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">La materia seleccionada no existe o está inactiva.</div>
     <?php elseif ($error === "profesor_no_existe"): ?>
     <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">El profesor seleccionado no existe o está inactivo.</div>
     <?php elseif ($mensaje === "curso_desasignado"): ?>
-    <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">✓ Curso desasignado exitosamente.</div>
+    <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">✓ Materia desasignada exitosamente.</div>
     <?php elseif ($mensaje === "todos_desasignados"): ?>
-    <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">✓ Todos los cursos desasignados exitosamente.</div>
+    <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">✓ Todas las materias desasignadas exitosamente.</div>
     <?php elseif ($error === "seleccione_curso"): ?>
-    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione un curso para desasignar.</div>
+    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione una materia para desasignar.</div>
     <?php elseif ($error === "seleccione_profesor"): ?>
-    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione un profesor para desasignar todos sus cursos.</div>
+    <div style="background:#f8d7da;color:#721c24;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #f5c6cb;">Seleccione un profesor para desasignar todas sus materias.</div>
     <?php endif; ?>
 
-    <div class="management-grid">
+    <div class="entity-section-list">
         <div class="card">
-            <h3>Registrar Usuario</h3>
-            <p>Crear un nuevo usuario (estudiante, profesor o administrativo) en el sistema.</p>
-            <button class="btn btn-primary" data-open="modal-usuario">Nuevo Usuario</button>
+            <div class="entity-section-header">
+                <div>
+                    <h3 style="color:var(--primary);margin:0 0 4px 0;font-size:17px;">Usuarios del Sistema</h3>
+                    <p style="margin:0;font-size:13px;color:#555555;">Registro y control de cuentas de estudiantes, profesores y administrativos.</p>
+                </div>
+            </div>
+            <div class="entity-section-metrics">
+                <div class="entity-metric-item">
+                    <span class="entity-metric-value"><?= $total_estudiantes_activos ?></span>
+                    <span class="entity-metric-label">Estudiantes activos</span>
+                </div>
+                <div class="entity-metric-item">
+                    <span class="entity-metric-value"><?= $total_profesores_activos ?></span>
+                    <span class="entity-metric-label">Profesores activos</span>
+                </div>
+                <div class="entity-metric-item">
+                    <span class="entity-metric-value"><?= $total_admins_activos ?></span>
+                    <span class="entity-metric-label">Administrativos</span>
+                </div>
+            </div>
+            <div class="entity-actions">
+                <button class="btn btn-primary" data-open="modal-usuario">Nuevo Usuario</button>
+                <a href="usuarios_lista.php" class="btn btn-secondary">Ver listado de usuarios</a>
+            </div>
         </div>
+
         <div class="card">
-            <h3>Inscribir Estudiante</h3>
-            <p>Inscribir un estudiante en una materia para el periodo <?= htmlspecialchars(
-                $periodo_actual,
-            ) ?>.</p>
-            <button class="btn btn-primary" data-open="modal-inscribir">Inscribir Estudiante</button>
+            <div class="entity-section-header">
+                <div>
+                    <h3 style="color:var(--primary);margin:0 0 4px 0;font-size:17px;">Materias y Asignación Docente</h3>
+                    <p style="margin:0;font-size:13px;color:#555555;">Catálogo de asignaturas por carrera y asignación de profesores por sección.</p>
+                </div>
+            </div>
+            <div class="entity-section-metrics">
+                <div class="entity-metric-item">
+                    <span class="entity-metric-value"><?= $total_cursos ?></span>
+                    <span class="entity-metric-label">Materias activas</span>
+                </div>
+                <div class="entity-metric-item">
+                    <span class="entity-metric-value" style="color:<?= $total_cursos_sin_prof > 0 ? '#b45309' : 'var(--primary)' ?>;"><?= $total_cursos_sin_prof ?></span>
+                    <span class="entity-metric-label">Sin profesor asignado</span>
+                </div>
+            </div>
+            <div class="entity-actions">
+                <button class="btn btn-primary" data-open="modal-curso">Nueva Materia</button>
+                <button class="btn btn-secondary" data-open="modal-asignar">Asignar a profesor</button>
+                <button class="btn btn-ghost" data-open="modal-desasignar">Desasignar materia</button>
+                <a href="cursos_lista.php" class="btn btn-secondary">Ver catálogo de materias</a>
+            </div>
         </div>
+
         <div class="card">
-            <h3>Asignar Curso</h3>
-            <p>Asignar o reasignar un curso existente a un profesor.</p>
-            <button class="btn btn-primary" data-open="modal-asignar">Asignar Curso</button>
-        </div>
-        <div class="card">
-            <h3>Desasignar Curso</h3>
-            <p>Desasignar un curso individualmente o todos los cursos de un profesor.</p>
-            <button class="btn btn-primary" data-open="modal-desasignar">Desasignar Curso</button>
-        </div>
-        <div class="card">
-            <h3>Registrar Curso</h3>
-            <p>Agregar un curso asignado a una carrera y a un profesor.</p>
-            <button class="btn btn-primary" data-open="modal-curso">Nuevo Curso</button>
-        </div>
-        <div class="card">
-            <h3>Usuarios Registrados</h3>
-            <p>Gestione, busque y filtre todos los usuarios del sistema.</p>
-            <a href="usuarios_lista.php" class="btn btn-secondary">Ver Usuarios</a>
-        </div>
-        <div class="card">
-            <h3>Cursos Registrados</h3>
-            <p>Gestione, busque y filtre los cursos activos.</p>
-            <a href="cursos_lista.php" class="btn btn-secondary">Ver Cursos</a>
+            <div class="entity-section-header">
+                <div>
+                    <h3 style="color:var(--primary);margin:0 0 4px 0;font-size:17px;">Inscripciones del Período</h3>
+                    <p style="margin:0;font-size:13px;color:#555555;">Matrícula individual puntual o carga masiva por CSV para el período <?= htmlspecialchars($periodo_actual) ?>.</p>
+                </div>
+            </div>
+            <div class="entity-section-metrics">
+                <div class="entity-metric-item">
+                    <span class="entity-metric-value"><?= $total_inscripciones_periodo ?></span>
+                    <span class="entity-metric-label">Inscripciones en <?= htmlspecialchars($periodo_actual) ?></span>
+                </div>
+            </div>
+            <div class="entity-actions">
+                <button class="btn btn-primary" data-open="modal-inscribir">Inscribir estudiante</button>
+                <a href="cargar_inscripciones.php" class="btn btn-secondary">Carga masiva CSV y Período</a>
+            </div>
         </div>
     </div>
 
@@ -746,12 +829,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    <div id="nuevo-ingreso-field" style="display:none;margin-bottom:15px">
-                        <label style="display:flex;align-items:center;gap:8px;font-weight:normal;font-size:13px;cursor:pointer">
-                            <input type="checkbox" name="es_nuevo_ingreso" value="1" />
-                            <span>Es nuevo ingreso (inició este período)</span>
-                        </label>
-                    </div>
                     <button type="submit" class="btn btn-primary">Guardar Usuario</button>
                 </form>
             </div>
@@ -761,18 +838,18 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
     <div id="modal-asignar" class="modal-overlay">
         <div class="modal-card">
             <div class="modal-header">
-                <h3>Asignar Curso a Profesor</h3>
+                <h3>Asignar Materia a Profesor</h3>
                 <button class="modal-close" data-close="modal-asignar">&times;</button>
             </div>
             <div class="modal-body">
                 <form method="POST" action="usuarios.php" id="form-asignar">
                     <input type="hidden" name="accion" value="asignar_curso" />
-                    <label>Curso *</label>
+                    <label>Materia *</label>
                     <div style="display:flex;gap:8px;align-items:stretch;">
                         <div style="flex:1;">
-                            <input type="text" class="select-filter" placeholder="Buscar curso..." data-target="asignar-curso" style="margin-bottom:4px;padding:5px;width:100%;border:1px solid var(--border-color);border-radius:3px;font-size:13px">
+                            <input type="text" class="select-filter" placeholder="Buscar materia..." data-target="asignar-curso" style="margin-bottom:4px;padding:5px;width:100%;border:1px solid var(--border-color);border-radius:3px;font-size:13px">
                             <select id="asignar-curso" style="margin-bottom:0;">
-                                <option value="">Seleccione un curso...</option>
+                                <option value="">Seleccione una materia...</option>
                                 <?php foreach ($cursos_asignar as $c): ?>
                                     <option value="<?= $c["id"] ?>">
                                         <?= htmlspecialchars(
@@ -797,14 +874,15 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                             <option value="<?= $p["id"] ?>">
                                 <?= htmlspecialchars(
                                     $p["nombre_completo"] .
-                                        ($p["total_cursos"] > 0 ? " (" . $p["total_cursos"] . " cursos)" : ""),
+                                        ($p["total_cursos"] > 0 ? " (" . $p["total_cursos"] . " materias)" : ""),
                                 ) ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
                     <label>Sección (opcional)</label>
-                    <input type="text" name="seccion" placeholder="Ej. 1D1" style="padding:8px;width:100%;border:1px solid var(--border-color);border-radius:4px;font-size:14px" />
-                    <button type="submit" class="btn btn-primary" style="margin-top:15px">Asignar Curso(s)</button>
+                    <input type="text" name="seccion" placeholder="Ej. 1D2" style="padding:8px;width:100%;border:1px solid var(--border-color);border-radius:4px;font-size:14px;margin-bottom:6px;" />
+                    <p style="font-size:12px;color:#595959;margin:0 0 12px 0;">Si indicas una sección distinta a la actual (ej. 1D2), se creará una sección independiente sin quitarle la materia al profesor de la otra sección.</p>
+                    <button type="submit" class="btn btn-primary" style="margin-top:4px">Asignar Materia(s)</button>
                 </form>
             </div>
         </div>
@@ -813,17 +891,22 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
     <div id="modal-desasignar" class="modal-overlay">
         <div class="modal-card">
             <div class="modal-header">
-                <h3>Desasignar Curso</h3>
+                <h3>Desasignar Materia</h3>
                 <button class="modal-close" data-close="modal-desasignar">&times;</button>
             </div>
             <div class="modal-body">
-                <form method="POST" action="usuarios.php" onsubmit="return confirm('¿Desasignar este curso?')" style="margin-bottom:20px;padding-bottom:20px;border-bottom:1px solid var(--border-color)">
+                <form method="POST" action="usuarios.php" onsubmit="return confirmarFormulario(event, this, {
+                    titulo: 'Desasignar Materia',
+                    mensaje: '¿Deseas desasignar esta materia del profesor asignado?',
+                    tipo: 'warning',
+                    textoBoton: 'Desasignar'
+                })" style="margin-bottom:20px;padding-bottom:20px;border-bottom:1px solid var(--border-color)">
                     <input type="hidden" name="accion" value="desasignar_curso" />
                     <h4 style="color:var(--primary);margin-bottom:15px">Desasignar individualmente</h4>
-                    <label>Curso *</label>
-                    <input type="text" class="select-filter" placeholder="Buscar curso..." data-target="desasignar-curso" style="margin-bottom:4px;padding:5px;width:100%;border:1px solid var(--border-color);border-radius:3px;font-size:13px">
+                    <label>Materia *</label>
+                    <input type="text" class="select-filter" placeholder="Buscar materia..." data-target="desasignar-curso" style="margin-bottom:4px;padding:5px;width:100%;border:1px solid var(--border-color);border-radius:3px;font-size:13px">
                     <select name="curso_id" id="desasignar-curso" required>
-                        <option value="">Seleccione un curso...</option>
+                        <option value="">Seleccione una materia...</option>
                         <?php foreach ($cursos_con_profesor as $c): ?>
                             <option value="<?= $c[
                                 "id"
@@ -832,11 +915,17 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
 ) ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <button type="submit" class="btn btn-primary">Desasignar Curso</button>
+                    <button type="submit" class="btn btn-primary">Desasignar Materia</button>
                 </form>
-                <form method="POST" action="usuarios.php" onsubmit="return confirm('¿Desasignar TODOS los cursos de este profesor? Esta acción no se puede deshacer.')">
+                <form method="POST" action="usuarios.php" onsubmit="return confirmarFormulario(event, this, {
+                    titulo: 'Desasignar Todas las Materias',
+                    mensaje: '¿Estás seguro de desasignar <strong>TODAS</strong> las materias de este profesor?',
+                    advertencia: 'El profesor quedará sin materias asignadas para este período.',
+                    tipo: 'danger',
+                    textoBoton: 'Desasignar Todas'
+                })">
                     <input type="hidden" name="accion" value="desasignar_todos" />
-                    <h4 style="color:var(--primary);margin-bottom:15px">Desasignar todos los cursos</h4>
+                    <h4 style="color:var(--primary);margin-bottom:15px">Desasignar todas las materias</h4>
                     <label>Profesor *</label>
                     <input type="text" class="select-filter" placeholder="Buscar profesor..." data-target="desasignar-profesor" style="margin-bottom:4px;padding:5px;width:100%;border:1px solid var(--border-color);border-radius:3px;font-size:13px">
                     <select name="profesor_id" id="desasignar-profesor" required>
@@ -847,7 +936,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                                 "id"
                             ] ?>"><?= htmlspecialchars(
     $p["nombre_completo"],
-) ?> (<?= $p["total_cursos"] ?> cursos)</option>
+) ?> (<?= $p["total_cursos"] ?> materias)</option>
                             <?php endif; ?>
                         <?php endforeach; ?>
                     </select>
@@ -881,7 +970,10 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                         <?php foreach ($cursos_asignar as $c): ?>
                             <option value="<?= $c["id"] ?>">
                                 <?= htmlspecialchars(
-                                    $c["nombre"] . " (" . $c["codigo"] . ")",
+                                    $c["nombre"] . " (" . $c["codigo"] . ")" .
+                                    ($c["seccion"] ? " · Sec. " . $c["seccion"] : "") .
+                                    " [" . $c["carrera_nombre"] . "]" .
+                                    ($c["profesor_nombre"] ? " — " . $c["profesor_nombre"] : "")
                                 ) ?>
                             </option>
                         <?php endforeach; ?>
@@ -900,7 +992,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
     <div id="modal-curso" class="modal-overlay">
         <div class="modal-card">
             <div class="modal-header">
-                <h3>Crear Curso</h3>
+                <h3>Crear Materia</h3>
                 <button class="modal-close" data-close="modal-curso">&times;</button>
             </div>
             <div class="modal-body">
@@ -910,47 +1002,49 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["accion"])) {
                     <input type="text" name="nombre" required placeholder="Ej. Programación I" />
                     <label>Código de Materia</label>
                     <input type="text" name="codigo" placeholder="Ej. INF-101" />
-                    <label>Carrera *</label>
-                    <select name="carrera_id" id="curso-carrera" required onchange="filtrarProfesores()">
-                        <option value="">Seleccione una carrera...</option>
-                        <?php foreach ($carreras as $c): ?>
-                            <option value="<?= $c[
-                                "id"
-                            ] ?>"><?= htmlspecialchars(
-    $c["nombre"] . " (" . $c["nivel"] . ")",
-) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <label>Profesor Asignado *</label>
-                    <select name="profesor_id" id="curso-profesor" required onchange="toggleCursoExtras()">
-                        <option value="">Primero seleccione una carrera...</option>
+                    <div style="display:flex;gap:12px;">
+                        <div style="flex:1.4;">
+                            <label>Carrera *</label>
+                            <select name="carrera_id" id="curso-carrera" required>
+                                <option value="">Seleccione una carrera...</option>
+                                <?php foreach ($carreras as $c): ?>
+                                    <option value="<?= $c["id"] ?>"><?= htmlspecialchars($c["nombre"] . " (" . $c["nivel"] . ")") ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div style="flex:1;">
+                            <label>Nivel / Trayecto *</label>
+                            <select name="trayecto" required>
+                                <?php for ($t = 1; $t <= 6; $t++): ?>
+                                <option value="<?= $t ?>">Nivel <?= $t ?></option>
+                                <?php endfor; ?>
+                            </select>
+                        </div>
+                    </div>
+                    <label>Profesor Asignado (opcional)</label>
+                    <select name="profesor_id" id="curso-profesor">
+                        <option value="">Sin asignar por ahora...</option>
                         <?php foreach ($profesores as $p): ?>
-                            <option value="<?= $p[
-                                "id"
-                            ] ?>" data-carrera="<?= $p["carrera_id"] ?? "" ?>">
+                            <option value="<?= $p["id"] ?>">
                                 <?= htmlspecialchars($p["nombre_completo"]) ?>
-                                <?= $p["carrera_nombre"]
-                                    ? " - " .
-                                        htmlspecialchars($p["carrera_nombre"])
-                                    : "" ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
-                    <div id="curso-extras" style="display:none;">
+                    <div id="curso-extras">
                         <div style="display:flex;gap:12px;">
-                            <div style="flex:1;">
-                                <label>Aula</label>
-                                <input type="text" name="aula" placeholder="Ej. Laboratorio A" />
-                            </div>
                             <div style="flex:1;">
                                 <label>Sección</label>
                                 <input type="text" name="seccion" placeholder="Ej. 1D1" />
+                            </div>
+                            <div style="flex:1;">
+                                <label>Aula</label>
+                                <input type="text" name="aula" placeholder="Ej. Laboratorio A" />
                             </div>
                         </div>
                         <label>Horario</label>
                         <input type="text" name="horario" placeholder="Ej. 08:00 - 10:00 AM" />
                     </div>
-                    <button type="submit" class="btn btn-primary">Guardar Curso</button>
+                    <button type="submit" class="btn btn-primary">Guardar Materia</button>
                 </form>
             </div>
         </div>
@@ -963,9 +1057,8 @@ const allProfOptions = document.getElementById('curso-profesor')
     : [];
 function toggleCarreraField() {
     const rol = document.getElementById('rol-select').value;
-    const show = rol === 'estudiante' || rol === 'profesor';
-    document.getElementById('carrera-field').style.display = show ? 'block' : 'none';
-    document.getElementById('nuevo-ingreso-field').style.display = rol === 'estudiante' ? 'block' : 'none';
+    const isEstudiante = rol === 'estudiante';
+    document.getElementById('carrera-field').style.display = isEstudiante ? 'block' : 'none';
     document.getElementById('username-field').style.display =
         rol === 'admin' ? 'block' : 'none';
     if (rol === 'admin') generarUsernameCampo();
@@ -979,21 +1072,7 @@ function generarUsernameCampo() {
     const surname = (parts[1] || '').toLowerCase();
     usernameInput.value = 'iut.' + firstLetter + surname;
 }
-function filtrarProfesores() {
-    const carreraId = document.getElementById('curso-carrera').value;
-    const select = document.getElementById('curso-profesor');
-    select.innerHTML = '<option value="">Seleccione un profesor...</option>';
-    let found = false;
-    allProfOptions.forEach(opt => {
-        if (carreraId === '' || opt.getAttribute('data-carrera') === carreraId) {
-            select.appendChild(opt.cloneNode(true));
-            found = true;
-        }
-    });
-    if (!found && carreraId !== '') {
-        select.innerHTML = '<option value="">No hay profesores en esta carrera</option>';
-    }
-}
+function filtrarProfesores() {}
 function toggleCursoExtras() {
     const prof = document.getElementById('curso-profesor').value;
     document.getElementById('curso-extras').style.display = prof ? 'block' : 'none';
@@ -1047,7 +1126,7 @@ function htmlspecialchars(str) {
 function validarFormAsignar(e) {
     if (cursosAsignar.length === 0) {
         e.preventDefault();
-        alert('Agrega al menos un curso usando el botón +.');
+        mostrarAlerta('Agrega al menos una materia usando el botón +.', 'Materia requerida');
     }
 }
 

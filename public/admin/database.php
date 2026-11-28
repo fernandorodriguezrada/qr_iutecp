@@ -58,7 +58,7 @@ function seed_importar_profesores($pdo, $archivo) {
         }
     }
     if ($asignados > 0) {
-        $errores[] = "[Info] $asignados cursos asignados a profesores automaticamente.";
+        $errores[] = "[Info] $asignados materias asignadas a profesores automáticamente.";
     }
 
     return ["ok" => true, "insertados" => $insertados, "errores" => $errores];
@@ -149,7 +149,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             WHERE c.profesor_id IS NOT NULL AND u.id IS NULL
         ")->fetchColumn();
         if ($orphaned_cursos > 0) {
-            $checks[] = "Cursos huérfanos: $orphaned_cursos";
+            $checks[] = "Materias huérfanas: $orphaned_cursos";
         }
 
         $orphaned_asistencias = $pdo->query("
@@ -187,35 +187,49 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'update_periodo') {
-        $codigo = $_POST['codigo'] ?? '';
-        $fecha_inicio = $_POST['fecha_inicio'] ?? '';
-        $fecha_nuevos = $_POST['fecha_inicio_nuevos'] ?? '';
+        $codigo = trim($_POST['codigo'] ?? '');
+        $fecha_inicio = trim($_POST['fecha_inicio'] ?? '');
         if ($codigo && $fecha_inicio) {
-            if ($fecha_nuevos) {
-                $pdo->prepare("INSERT INTO periodos (codigo, fecha_inicio, fecha_inicio_nuevos) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE fecha_inicio = VALUES(fecha_inicio), fecha_inicio_nuevos = VALUES(fecha_inicio_nuevos)")->execute([$codigo, $fecha_inicio, $fecha_nuevos]);
-            } else {
-                $pdo->prepare("INSERT INTO periodos (codigo, fecha_inicio, fecha_inicio_nuevos) VALUES (?, ?, NULL) ON DUPLICATE KEY UPDATE fecha_inicio = VALUES(fecha_inicio), fecha_inicio_nuevos = NULL")->execute([$codigo, $fecha_inicio]);
-            }
+            $pdo->prepare("INSERT INTO periodos (codigo, fecha_inicio) VALUES (?, ?) ON DUPLICATE KEY UPDATE fecha_inicio = VALUES(fecha_inicio)")->execute([$codigo, $fecha_inicio]);
             $message = "Período $codigo actualizado.";
             $message_type = 'success';
-            registrarAuditoria($pdo, $_SESSION['usuario_id'], "Actualizar período", "$codigo: inicio $fecha_inicio, nuevos $fecha_nuevos");
+            registrarAuditoria($pdo, $_SESSION['usuario_id'], "Actualizar período", "$codigo: inicio $fecha_inicio");
+        }
+    }
+
+    if ($action === 'pausar_periodo') {
+        $codigo = trim($_POST['codigo'] ?? obtenerPeriodoActual());
+        $motivo = trim($_POST['motivo'] ?? '');
+        if ($codigo && pausarPeriodo($pdo, $codigo, $motivo, (int)$_SESSION['usuario_id'])) {
+            $message = "Cuatrimestre $codigo pausado. El conteo automático de semanas quedó congelado.";
+            $message_type = 'success';
+            registrarAuditoria($pdo, $_SESSION['usuario_id'], "Pausar cuatrimestre", "$codigo" . ($motivo ? " — Motivo: $motivo" : ""));
+        } else {
+            $message = "El período $codigo ya se encuentra en pausa.";
+            $message_type = 'error';
+        }
+    }
+
+    if ($action === 'reanudar_periodo') {
+        $codigo = trim($_POST['codigo'] ?? obtenerPeriodoActual());
+        if ($codigo && reanudarPeriodo($pdo, $codigo, (int)$_SESSION['usuario_id'])) {
+            $message = "Cuatrimestre $codigo reanudado. El conteo de semanas continúa desde donde quedó.";
+            $message_type = 'success';
+            registrarAuditoria($pdo, $_SESSION['usuario_id'], "Reanudar cuatrimestre", $codigo);
+        } else {
+            $message = "No hay una pausa activa para el período $codigo.";
+            $message_type = 'error';
         }
     }
 }
 
 $periodos = $pdo->query("SELECT * FROM periodos ORDER BY codigo DESC")->fetchAll();
+$estado_periodo_activo = obtenerEstadoPeriodo();
+$pausas_periodo_activo = obtenerPausasPeriodo($estado_periodo_activo['periodo']);
 
 require_once __DIR__ . '/includes/header.php';
 
 $tables = $pdo->query("SHOW TABLE STATUS FROM `" . DB_NAME . "`")->fetchAll();
-
-$audit_log = $pdo->query("
-    SELECT a.*, u.nombre_completo
-    FROM auditoria a
-    LEFT JOIN usuarios u ON a.usuario_id = u.id
-    ORDER BY a.created_at DESC
-    LIMIT 100
-")->fetchAll();
 
 $db_size = $pdo->query("
     SELECT ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS size_mb
@@ -223,51 +237,39 @@ $db_size = $pdo->query("
     WHERE table_schema = '" . DB_NAME . "'
 ")->fetchColumn() ?: 0;
 
-$total_administradores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='admin' AND activo=1")->fetchColumn();
-$total_estudiantes = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='estudiante' AND activo=1")->fetchColumn();
-$total_profesores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='profesor' AND activo=1")->fetchColumn();
+$total_auditoria = (int)$pdo->query("SELECT COUNT(*) FROM auditoria")->fetchColumn();
 ?>
 <div id="admin-dashboard">
-    <h2 style="color:var(--primary);margin-bottom:10px">Base de Datos</h2>
-    <p style="margin-bottom:20px;color:#666">Estado, mantenimiento y administración de la base de datos</p>
+    <div class="admin-page-header">
+        <div>
+            <h2>Base de Datos y Períodos</h2>
+            <p>Mantenimiento técnico de MariaDB, respaldos y control de calendario académico</p>
+        </div>
+    </div>
 
     <?php if ($message): ?>
-    <div class="card" style="margin-bottom:20px;border-left:4px solid <?= $message_type === 'success' ? '#28a745' : '#e67e22' ?>;background:<?= $message_type === 'success' ? '#f0fff4' : '#fffbf0' ?>">
-        <p style="margin:0;color:<?= $message_type === 'success' ? '#155724' : '#856404' ?>"><?= $message ?></p>
+    <div class="card" style="margin-bottom:20px;border:1px solid <?= $message_type === 'success' ? '#bbf7d0' : '#fde68a' ?>;background:<?= $message_type === 'success' ? '#f0fdf4' : '#fffbeb' ?>">
+        <p style="margin:0;color:<?= $message_type === 'success' ? '#166534' : '#92400e' ?>"><?= $message ?></p>
     </div>
     <?php endif; ?>
 
     <div class="dashboard-cards" style="margin-bottom:20px">
         <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Tamaño Total</p>
-            <p style="font-size:24px;color:var(--primary);font-weight:bold;margin-top:5px"><?= $db_size ?> MB</p>
+            <p style="font-size:12px;color:#555555;font-weight:bold">Tamaño Total</p>
+            <p class="tabular-num" style="font-size:24px;color:var(--primary);font-weight:bold;margin-top:5px"><?= $db_size ?> MB</p>
         </div>
         <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Tablas</p>
-            <p style="font-size:24px;color:var(--secondary);font-weight:bold;margin-top:5px"><?= count($tables) ?></p>
+            <p style="font-size:12px;color:#555555;font-weight:bold">Tablas</p>
+            <p class="tabular-num" style="font-size:24px;color:var(--primary);font-weight:bold;margin-top:5px"><?= count($tables) ?></p>
         </div>
         <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Registros Auditoría</p>
-            <p style="font-size:24px;color:#e67e22;font-weight:bold;margin-top:5px"><?= number_format($pdo->query("SELECT COUNT(*) FROM auditoria")->fetchColumn()) ?></p>
+            <p style="font-size:12px;color:#555555;font-weight:bold">Eventos en Auditoría</p>
+            <p class="tabular-num" style="font-size:24px;color:var(--primary);font-weight:bold;margin-top:5px"><?= number_format($total_auditoria) ?></p>
+            <a href="/admin/seguridad.php" style="display:inline-block;margin-top:4px;font-size:12px;color:var(--primary);font-weight:600;text-decoration:none;">Ver bitácora →</a>
         </div>
         <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Motor</p>
+            <p style="font-size:12px;color:#555555;font-weight:bold">Motor</p>
             <p style="font-size:18px;color:var(--primary);font-weight:bold;margin-top:5px">InnoDB</p>
-        </div>
-    </div>
-
-    <div class="dashboard-cards" style="margin-bottom:20px">
-        <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Administradores</p>
-            <p style="font-size:24px;color:var(--primary);font-weight:bold;margin-top:5px"><?= number_format($total_administradores) ?></p>
-        </div>
-        <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Estudiantes</p>
-            <p style="font-size:24px;color:var(--secondary);font-weight:bold;margin-top:5px"><?= number_format($total_estudiantes) ?></p>
-        </div>
-        <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Profesores</p>
-            <p style="font-size:24px;color:var(--primary);font-weight:bold;margin-top:5px"><?= number_format($total_profesores) ?></p>
         </div>
         <?php
         $host_actual = $_SERVER['HTTP_HOST'] ?? '';
@@ -275,8 +277,8 @@ $total_profesores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='profes
         if ($is_ddev):
         ?>
         <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Gestor Adminer</p>
-            <a href="https://qr-iutecp.ddev.site:9101/?server=db&username=db&db=db" target="_blank" style="text-decoration:none;display:inline-block;margin-top:8px;padding:4px 12px;background:transparent;color:var(--primary);border:1px solid var(--border-color);border-radius:4px;font-weight:bold;font-size:14px" title="Abrir Adminer local">&gt;&gt;</a>
+            <p style="font-size:12px;color:#555555;font-weight:bold">Gestor Adminer (DDEV)</p>
+            <a href="https://qr-iutecp.ddev.site:9101/?server=db&username=db&db=db" target="_blank" class="btn btn-secondary" style="margin-top:8px;padding:5px 12px;font-size:12.5px;">Abrir Adminer</a>
         </div>
         <?php endif; ?>
     </div>
@@ -314,19 +316,35 @@ $total_profesores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='profes
     <div class="card" style="margin-bottom:20px">
         <h3 style="color:var(--primary);margin-bottom:15px">Acciones</h3>
         <div style="display:flex;flex-wrap:wrap;gap:15px">
-            <form method="post" style="margin:0" onsubmit="return confirm('¿Descargar respaldo de la base de datos?')">
-                <input type="hidden" name="action" value="backup" />
-                <button type="button" class="btn btn-primary" onclick="window.location.href='backup_db.php'" style="display:inline-flex;align-items:center;gap:8px">
+            <div>
+                <button type="button" class="btn btn-primary" onclick="confirmarAccion(event, {
+                    titulo: 'Descargar Respaldo',
+                    mensaje: '¿Deseas generar y descargar el archivo de respaldo (.sql) de la base de datos?',
+                    tipo: 'primary',
+                    textoBoton: 'Descargar Respaldo',
+                    url: 'backup_db.php'
+                })" style="display:inline-flex;align-items:center;gap:8px">
                     ⬇️ Descargar Respaldo (.sql)
                 </button>
-            </form>
-            <form method="post" style="margin:0" onsubmit="return confirm('¿Optimizar todas las tablas? Esto puede tomar unos segundos.')">
+            </div>
+            <form method="post" style="margin:0" onsubmit="return confirmarFormulario(event, this, {
+                titulo: 'Optimizar Tablas',
+                mensaje: '¿Deseas optimizar todas las tablas de la base de datos?',
+                advertencia: 'Esta tarea reorganiza el almacenamiento y reconstruye índices.',
+                tipo: 'primary',
+                textoBoton: 'Optimizar'
+            })">
                 <input type="hidden" name="action" value="optimize" />
                 <button type="submit" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:8px">
                     🔧 Optimizar Tablas
                 </button>
             </form>
-            <form method="post" style="margin:0" onsubmit="return confirm('¿Verificar integridad referencial de los datos?')">
+            <form method="post" style="margin:0" onsubmit="return confirmarFormulario(event, this, {
+                titulo: 'Verificar Integridad Referencial',
+                mensaje: '¿Deseas comprobar la consistencia de claves foráneas y registros relacionados?',
+                tipo: 'primary',
+                textoBoton: 'Verificar'
+            })">
                 <input type="hidden" name="action" value="check_integrity" />
                 <button type="submit" class="btn btn-primary" style="display:inline-flex;align-items:center;gap:8px">
                     ✅ Verificar Integridad
@@ -335,7 +353,13 @@ $total_profesores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='profes
             <button type="button" class="btn btn-primary" data-open="modal-seed" style="display:inline-flex;align-items:center;gap:8px">
                 🌱 Importar Semilla
             </button>
-            <form method="post" style="margin:0" onsubmit="return confirm('¿Eliminar todos los registros de auditoría? Esta acción no se puede deshacer.')">
+            <form method="post" style="margin:0" onsubmit="return confirmarFormulario(event, this, {
+                titulo: 'Limpiar Registros de Auditoría',
+                mensaje: '¿Estás seguro de eliminar todos los registros de auditoría del sistema?',
+                advertencia: 'Esta acción borrará el historial de auditoría y NO se puede deshacer.',
+                tipo: 'danger',
+                textoBoton: 'Limpiar Auditoría'
+            })">
                 <input type="hidden" name="action" value="clear_audit" />
                 <button type="submit" class="btn btn-danger" style="display:inline-flex;align-items:center;gap:8px">
                     🗑️ Limpiar Auditoría
@@ -383,18 +407,18 @@ $total_profesores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='profes
                 <div style="display:flex;flex-direction:column;gap:12px">
                     <div style="border:1px solid var(--border-color);border-radius:6px;padding:12px">
                         <strong style="font-size:12px">1. Profesores</strong>
-                        <p style="font-size:10px;color:#888;margin:4px 0 8px">cedula, nombre_completo, email, carrera_id, password</p>
+                        <p style="font-size:12px;color:#595959;margin:4px 0 8px">cedula, nombre_completo, email, carrera_id, password</p>
                         <form method="POST" action="" enctype="multipart/form-data">
-                            <input type="file" name="seed_profesores" accept=".csv" required style="display:block;font-size:11px;margin-bottom:6px;width:100%">
-                            <button type="submit" class="btn btn-primary" style="font-size:11px;padding:4px 10px">Subir</button>
+                            <input type="file" name="seed_profesores" accept=".csv" required style="display:block;font-size:12px;margin-bottom:6px;width:100%">
+                            <button type="submit" class="btn btn-primary" style="font-size:12px;padding:5px 10px">Subir</button>
                         </form>
                     </div>
                     <div style="border:1px solid var(--border-color);border-radius:6px;padding:12px">
                         <strong style="font-size:12px">2. Estudiantes</strong>
-                        <p style="font-size:10px;color:#888;margin:4px 0 8px">cedula, nombre_completo, email, carrera_id, password</p>
+                        <p style="font-size:12px;color:#595959;margin:4px 0 8px">cedula, nombre_completo, email, carrera_id, password</p>
                         <form method="POST" action="" enctype="multipart/form-data">
-                            <input type="file" name="seed_estudiantes" accept=".csv" required style="display:block;font-size:11px;margin-bottom:6px;width:100%">
-                            <button type="submit" class="btn btn-primary" style="font-size:11px;padding:4px 10px">Subir</button>
+                            <input type="file" name="seed_estudiantes" accept=".csv" required style="display:block;font-size:12px;margin-bottom:6px;width:100%">
+                            <button type="submit" class="btn btn-primary" style="font-size:12px;padding:5px 10px">Subir</button>
                         </form>
                     </div>
                 </div>
@@ -403,19 +427,73 @@ $total_profesores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='profes
     </div>
 
     <div class="card" style="margin-bottom:20px">
-        <h3 style="color:var(--primary);margin-bottom:15px">📅 Gestión de Períodos</h3>
+        <h3 style="color:var(--primary);margin-bottom:15px">Gestión de Períodos y Control de Pausa</h3>
         <p style="font-size:13px;color:#666;margin-bottom:15px">
-            Define las fechas de inicio de cada período. La semana actual se calcula automáticamente
-            desde estas fechas. Los estudiantes con <code>es_nuevo_ingreso = 1</code> usan la fecha
-            de "nuevos ingresos" si está definida.
+            Define la fecha de inicio de cada período (aplica por igual a estudiantes regulares y de nuevo ingreso).
+            El avance de semanas es automático y puede pausarse ante contingencias sin alterar las semanas ya cursadas.
         </p>
+
+        <div style="padding:14px 16px;border-radius:6px;margin-bottom:18px;border:1px solid <?= $estado_periodo_activo['pausado'] ? '#f5c2c7' : '#c3e6cb' ?>;background:<?= $estado_periodo_activo['pausado'] ? '#fff5f5' : '#f0fdf4' ?>;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                <div>
+                    <div style="font-size:14px;font-weight:700;color:var(--primary);">
+                        Período activo: <?= htmlspecialchars($estado_periodo_activo['periodo']) ?> · Semana <?= (int)$estado_periodo_activo['semana'] ?> de 12
+                    </div>
+                    <div style="font-size:12.5px;color:#475569;margin-top:4px;">
+                        <?php if ($estado_periodo_activo['pausado']): ?>
+                            <span style="color:#b91c1c;font-weight:700;">⏸️ En pausa desde <?= htmlspecialchars($estado_periodo_activo['pausa_activa']['fecha_inicio']) ?></span>
+                            <?php if (!empty($estado_periodo_activo['pausa_activa']['motivo'])): ?>
+                                — <?= htmlspecialchars($estado_periodo_activo['pausa_activa']['motivo']) ?>
+                            <?php endif; ?>
+                        <?php else: ?>
+                            <span style="color:#15803d;font-weight:700;">▶️ Calendario automático activo</span>
+                        <?php endif; ?>
+                        <?php if ($estado_periodo_activo['dias_pausados'] > 0): ?>
+                            · Días pausados acumulados: <strong><?= (int)$estado_periodo_activo['dias_pausados'] ?></strong>
+                        <?php endif; ?>
+                        <?php if ($estado_periodo_activo['fecha_fin_estimada']): ?>
+                            · Fin estimado: <strong><?= htmlspecialchars($estado_periodo_activo['fecha_fin_estimada']) ?></strong>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div>
+                    <?php if ($estado_periodo_activo['pausado']): ?>
+                        <form method="POST" action="" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0;">
+                            <input type="hidden" name="action" value="reanudar_periodo" />
+                            <input type="hidden" name="codigo" value="<?= htmlspecialchars($estado_periodo_activo['periodo']) ?>" />
+                            <button type="submit" class="btn btn-primary" style="font-size:12px;padding:7px 14px;height:34px;margin:0;display:inline-flex;align-items:center;">▶️ Reanudar cuatrimestre</button>
+                        </form>
+                    <?php else: ?>
+                        <form method="POST" action="" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0;">
+                            <input type="hidden" name="action" value="pausar_periodo" />
+                            <input type="hidden" name="codigo" value="<?= htmlspecialchars($estado_periodo_activo['periodo']) ?>" />
+                            <input type="text" name="motivo" placeholder="Motivo (ej. contingencia)" maxlength="200" style="padding:6px 10px;border:1px solid var(--border-color);border-radius:4px;font-size:12px;width:210px;height:34px;margin:0;box-sizing:border-box;" />
+                            <button type="submit" class="btn btn-danger" style="font-size:12px;padding:7px 14px;height:34px;margin:0;display:inline-flex;align-items:center;">⏸️ Pausar cuatrimestre</button>
+                        </form>
+                    <?php endif; ?>
+                </div>
+            </div>
+            <?php if (!empty($pausas_periodo_activo)): ?>
+                <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(0,0,0,0.08);font-size:12px;color:#475569;">
+                    <strong>Historial de pausas (<?= htmlspecialchars($estado_periodo_activo['periodo']) ?>):</strong>
+                    <ul style="margin:6px 0 0 18px;padding:0;">
+                        <?php foreach ($pausas_periodo_activo as $pz): ?>
+                            <li>
+                                <?= htmlspecialchars($pz['fecha_inicio']) ?> → <?= $pz['fecha_fin'] ? htmlspecialchars($pz['fecha_fin']) : '<strong>En curso</strong>' ?>
+                                <?php if (!empty($pz['motivo'])): ?> — <?= htmlspecialchars($pz['motivo']) ?><?php endif; ?>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
+                </div>
+            <?php endif; ?>
+        </div>
+
         <div style="overflow-x:auto">
             <table>
                 <thead>
                     <tr>
                         <th>Período</th>
-                        <th>Inicio Regulares</th>
-                        <th>Inicio Nuevo Ingreso</th>
+                        <th>Fecha de Inicio</th>
                         <th>Semana Actual</th>
                         <th>Acción</th>
                     </tr>
@@ -427,57 +505,21 @@ $total_profesores = $pdo->query("SELECT COUNT(*) FROM usuarios WHERE rol='profes
                             <input type="hidden" name="action" value="update_periodo" />
                             <input type="hidden" name="codigo" value="<?= htmlspecialchars($p['codigo']) ?>" />
                             <td style="font-weight:bold"><?= htmlspecialchars($p['codigo']) ?></td>
-                            <td><input type="date" name="fecha_inicio" value="<?= htmlspecialchars($p['fecha_inicio']) ?>" required style="padding:4px;border:1px solid var(--border-color);border-radius:3px;font-size:12px" /></td>
-                            <td><input type="date" name="fecha_inicio_nuevos" value="<?= htmlspecialchars($p['fecha_inicio_nuevos'] ?? '') ?>" style="padding:4px;border:1px solid var(--border-color);border-radius:3px;font-size:12px" /></td>
-                            <td style="text-align:center;font-weight:bold"><?= obtenerSemanaActual() ?></td>
-                            <td><button type="submit" class="btn btn-primary" style="font-size:11px;padding:4px 10px">Guardar</button></td>
+                            <td><input type="date" name="fecha_inicio" value="<?= htmlspecialchars($p['fecha_inicio']) ?>" required style="padding:4px 6px;border:1px solid var(--border-color);border-radius:3px;font-size:12px;margin:0;width:auto;" /></td>
+                            <td style="text-align:center;font-weight:bold"><?= obtenerSemanaActual($p['codigo']) ?></td>
+                            <td><button type="submit" class="btn btn-primary" style="font-size:11px;padding:5px 10px;margin:0;">Guardar</button></td>
                         </form>
                     </tr>
                     <?php endforeach; ?>
                     <tr>
                         <form method="POST" action="" style="display:contents">
                             <input type="hidden" name="action" value="update_periodo" />
-                            <td><input type="text" name="codigo" placeholder="2026-III" required style="padding:4px;border:1px solid var(--border-color);border-radius:3px;font-size:12px;width:80px" /></td>
-                            <td><input type="date" name="fecha_inicio" required style="padding:4px;border:1px solid var(--border-color);border-radius:3px;font-size:12px" /></td>
-                            <td><input type="date" name="fecha_inicio_nuevos" style="padding:4px;border:1px solid var(--border-color);border-radius:3px;font-size:12px" /></td>
+                            <td><input type="text" name="codigo" placeholder="2027-I" required style="padding:4px 6px;border:1px solid var(--border-color);border-radius:3px;font-size:12px;width:90px;margin:0;" /></td>
+                            <td><input type="date" name="fecha_inicio" required style="padding:4px 6px;border:1px solid var(--border-color);border-radius:3px;font-size:12px;margin:0;width:auto;" /></td>
                             <td></td>
-                            <td><button type="submit" class="btn btn-primary" style="font-size:11px;padding:4px 10px">Crear</button></td>
+                            <td><button type="submit" class="btn btn-primary" style="font-size:11px;padding:5px 10px;margin:0;">Crear</button></td>
                         </form>
                     </tr>
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <div class="card">
-        <h3 style="color:var(--primary);margin-bottom:15px">Auditoría Reciente <span style="font-size:12px;font-weight:normal;color:#666">(últimos 100 registros)</span></h3>
-        <div style="overflow-x:auto">
-            <table>
-                <thead>
-                    <tr>
-                        <th>#</th>
-                        <th>Usuario</th>
-                        <th>Acción</th>
-                        <th>Detalle</th>
-                        <th>IP</th>
-                        <th>Fecha/Hora</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php if (count($audit_log) === 0): ?>
-                    <tr><td colspan="6" style="text-align:center;color:#888">Sin registros de auditoría</td></tr>
-                    <?php else: ?>
-                    <?php foreach ($audit_log as $log): ?>
-                    <tr>
-                        <td><?= $log['id'] ?></td>
-                        <td><?= htmlspecialchars($log['nombre_completo'] ?? 'Eliminado') ?></td>
-                        <td><?= htmlspecialchars($log['accion']) ?></td>
-                        <td style="max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><?= htmlspecialchars($log['detalle'] ?? '') ?></td>
-                        <td><?= htmlspecialchars($log['ip_address'] ?? '-') ?></td>
-                        <td style="white-space:nowrap"><?= date('d/m/Y h:i A', strtotime($log['created_at'])) ?></td>
-                    </tr>
-                    <?php endforeach; ?>
-                    <?php endif; ?>
                 </tbody>
             </table>
         </div>

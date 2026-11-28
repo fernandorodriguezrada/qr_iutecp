@@ -28,7 +28,7 @@ if ($filtro_estado === 'activo') {
     $where[] = "u.activo = 0";
 }
 
-$sql = "SELECT u.id, u.cedula, u.nombre_completo, u.email, u.rol, u.activo, u.password_temporal, u.es_nuevo_ingreso,
+$sql = "SELECT u.id, u.cedula, u.nombre_completo, u.email, u.rol, u.activo, u.password_temporal,
                u.carrera_id, c.nombre as carrera_nombre,
                u.created_at
         FROM usuarios u
@@ -56,18 +56,6 @@ if (isset($_GET['accion'])) {
         $pdo->prepare("UPDATE usuarios SET activo = TRUE WHERE id = ? AND rol != 'admin'")->execute([$id]);
         registrarAuditoria($pdo, $_SESSION['usuario_id'], 'Reactivar usuario', "ID: $id");
         header('Location: usuarios_lista.php?msg=reactivado');
-        exit;
-    }
-    if ($_GET['accion'] === 'toggle_nuevo' && $id > 0) {
-        $stmt = $pdo->prepare("SELECT es_nuevo_ingreso FROM usuarios WHERE id = ? AND rol = 'estudiante'");
-        $stmt->execute([$id]);
-        $val = $stmt->fetchColumn();
-        if ($val !== false) {
-            $nuevo_val = $val ? 0 : 1;
-            $pdo->prepare("UPDATE usuarios SET es_nuevo_ingreso = ? WHERE id = ?")->execute([$nuevo_val, $id]);
-            registrarAuditoria($pdo, $_SESSION['usuario_id'], 'Toggle nuevo ingreso', "ID: $id -> " . ($nuevo_val ? 'nuevo' : 'regular'));
-        }
-        header('Location: usuarios_lista.php?msg=nuevo_toggle');
         exit;
     }
     if ($_GET['accion'] === 'eliminar' && $id > 0) {
@@ -103,8 +91,6 @@ $mensaje = $_GET['msg'] ?? '';
     <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">Usuario reactivado.</div>
     <?php elseif ($mensaje === 'eliminado'): ?>
     <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">Usuario eliminado permanentemente.</div>
-    <?php elseif ($mensaje === 'nuevo_toggle'): ?>
-    <div style="background:#d4edda;color:#155724;padding:10px;border-radius:4px;margin-bottom:15px;border:1px solid #c3e6cb;">Estado de nuevo ingreso actualizado.</div>
     <?php endif; ?>
 
     <div class="card" style="margin-bottom:15px;">
@@ -152,7 +138,6 @@ $mensaje = $_GET['msg'] ?? '';
                     <th>Carrera</th>
                     <th>Email</th>
                     <th>Estado</th>
-                    <th>Nuevo Ingreso</th>
                     <th>Contraseña</th>
                     <th>Acción</th>
                 </tr>
@@ -172,21 +157,6 @@ $mensaje = $_GET['msg'] ?? '';
                             <span style="color:red;font-weight:bold;">Inactivo</span>
                         <?php endif; ?>
                     </td>
-                    <td style="text-align:center">
-                        <?php if ($u['rol'] === 'estudiante'): ?>
-                            <?php if ($u['es_nuevo_ingreso']): ?>
-                                <span style="color:#d39e00;font-weight:bold;font-size:12px">🗝️ Sí</span>
-                                <a href="usuarios_lista.php?accion=toggle_nuevo&id=<?= $u['id'] ?>&<?= http_build_query($_GET) ?>"
-                                   style="font-size:11px;color:#888;display:block">(marcar regular)</a>
-                            <?php else: ?>
-                                <span style="color:#888;font-size:12px">No</span>
-                                <a href="usuarios_lista.php?accion=toggle_nuevo&id=<?= $u['id'] ?>&<?= http_build_query($_GET) ?>"
-                                   style="font-size:11px;color:var(--primary);display:block">(marcar nuevo)</a>
-                            <?php endif; ?>
-                        <?php else: ?>
-                            <span style="color:#ccc">—</span>
-                        <?php endif; ?>
-                    </td>
                     <td>
                         <?php if ($u['password_temporal']): ?>
                             <span style="color:#d39e00;font-size:12px;">⏳ Temporal</span>
@@ -197,15 +167,34 @@ $mensaje = $_GET['msg'] ?? '';
                     <td>
                         <?php if ($u['activo']): ?>
                         <a href="usuarios_lista.php?accion=desactivar&id=<?= $u['id'] ?>&<?= http_build_query($_GET) ?>"
-                           onclick="return confirm('¿Desactivar a <?= htmlspecialchars(addslashes($u['nombre_completo'])) ?>?')"
+                           onclick="return confirmarAccion(event, {
+                               titulo: 'Desactivar usuario',
+                               mensaje: '¿Deseas desactivar a <strong><?= htmlspecialchars(addslashes($u['nombre_completo'])) ?></strong>?<br><br>El usuario no podrá acceder al sistema hasta que sea reactivado.',
+                               tipo: 'warning',
+                               textoBoton: 'Sí, desactivar',
+                               url: this.href
+                           })"
                            style="color:#dc3545;font-size:12px;">Desactivar</a>
                         <?php else: ?>
                         <a href="usuarios_lista.php?accion=reactivar&id=<?= $u['id'] ?>&<?= http_build_query($_GET) ?>"
+                           onclick="return confirmarAccion(event, {
+                               titulo: 'Reactivar usuario',
+                               mensaje: '¿Deseas reactivar la cuenta de <strong><?= htmlspecialchars(addslashes($u['nombre_completo'])) ?></strong>?',
+                               tipo: 'primary',
+                               textoBoton: 'Sí, reactivar',
+                               url: this.href
+                           })"
                            style="color:green;font-size:12px;">Reactivar</a>
                         <?php endif; ?>
                         &nbsp;|&nbsp;
                         <a href="usuarios_lista.php?accion=eliminar&id=<?= $u['id'] ?>&<?= http_build_query($_GET) ?>"
-                           onclick="return confirm('⚠️ ¿ELIMINAR permanentemente a <?= htmlspecialchars(addslashes($u['nombre_completo'])) ?>?\n\nSe borrarán todos sus datos relacionados (inscripciones, asistencias, sesiones QR, etc.).\n\nEsta acción NO se puede deshacer.')"
+                           onclick="return confirmarAccion(event, {
+                               titulo: 'Eliminar usuario',
+                               mensaje: '¿Deseas eliminar permanentemente a <strong><?= htmlspecialchars(addslashes($u['nombre_completo'])) ?></strong>?<br><br>Se borrarán todos sus datos relacionados (inscripciones, asistencias, sesiones QR).',
+                               tipo: 'danger',
+                               textoBoton: 'Sí, eliminar',
+                               url: this.href
+                           })"
                            style="color:#dc3545;font-size:12px;font-weight:bold;">Eliminar</a>
                     </td>
                 </tr>

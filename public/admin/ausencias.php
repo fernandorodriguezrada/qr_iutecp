@@ -1,33 +1,24 @@
 <?php
-require_once __DIR__ . '/../../includes/config.php';
-require_once __DIR__ . '/../../includes/session.php';
-require_once __DIR__ . '/../../includes/functions.php';
-require_once __DIR__ . '/../../includes/academico.php';
-
+require_once __DIR__ . '/includes/header.php';
 global $pdo;
 
-redirigirSiNoAutenticado();
-if ($_SESSION['rol'] !== 'admin') {
-    header('Location: /index.php');
-    exit;
-}
-
-$periodo_actual = obtenerPeriodoActual();
+$periodo_actual = $nav_periodo_activo;
 $filtro_periodo = $_GET['periodo'] ?? $periodo_actual;
 $filtro_carrera = $_GET['carrera'] ?? '';
-$filtro_min_pct = (int)($_GET['min_pct'] ?? 0);
 $filtro_nivel = (int)($_GET['nivel'] ?? 0);
+$filtro_curso = trim($_GET['curso'] ?? '');
+$vista = $_GET['vista'] ?? 'riesgo';
+if (!in_array($vista, ['riesgo', 'criticos', 'preventivo', 'todos'], true)) {
+    $vista = 'riesgo';
+}
 
-$where = [];
+$where = ["i.periodo = ?"];
 $params = [$filtro_periodo];
-
-$where[] = "i.periodo = ?";
 
 if (!empty($filtro_carrera)) {
     $where[] = "u.carrera_id = ?";
     $params[] = $filtro_carrera;
 }
-
 if ($filtro_nivel > 0) {
     $where[] = "c.trayecto = ?";
     $params[] = $filtro_nivel;
@@ -36,7 +27,7 @@ if ($filtro_nivel > 0) {
 $where_sql = implode(" AND ", $where);
 
 $stmt = $pdo->prepare("
-    SELECT 
+    SELECT
         u.cedula,
         u.nombre_completo as estudiante,
         ca.nombre as carrera,
@@ -59,11 +50,52 @@ $stmt = $pdo->prepare("
     LEFT JOIN asistencias a ON a.inscripcion_id = i.id
     WHERE $where_sql
     GROUP BY i.estudiante_id, i.curso_id, i.id
-    HAVING COUNT(a.id) > 0 AND pct_ausencia >= ?
-    ORDER BY ca.nombre, c.trayecto, c.nombre, u.nombre_completo
+    HAVING COUNT(a.id) > 0
+    ORDER BY pct_ausencia DESC, ausencias DESC, u.nombre_completo ASC
 ");
-$stmt->execute(array_merge($params, [$filtro_min_pct]));
-$rows = $stmt->fetchAll();
+$stmt->execute($params);
+$all_rows_base = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+$cursos_lista = [];
+foreach ($all_rows_base as $r) {
+    $cursos_lista[$r['codigo']] = ['nombre' => $r['curso'], 'codigo' => $r['codigo']];
+}
+ksort($cursos_lista);
+
+$rows_por_curso = [];
+foreach ($all_rows_base as $r) {
+    if ($filtro_curso !== '' && $r['codigo'] !== $filtro_curso) {
+        continue;
+    }
+    $rows_por_curso[] = $r;
+}
+
+$cnt_riesgo = 0;
+$cnt_criticos = 0;
+$cnt_preventivo = 0;
+$cnt_todos = count($rows_por_curso);
+
+$rows = [];
+foreach ($rows_por_curso as $r) {
+    $pct = (int)$r['pct_ausencia'];
+    if ($pct >= 30) {
+        $cnt_criticos++;
+        $cnt_riesgo++;
+    } elseif ($pct >= 25) {
+        $cnt_preventivo++;
+        $cnt_riesgo++;
+    }
+
+    if ($vista === 'riesgo' && $pct >= 25) {
+        $rows[] = $r;
+    } elseif ($vista === 'criticos' && $pct >= 30) {
+        $rows[] = $r;
+    } elseif ($vista === 'preventivo' && $pct >= 25 && $pct < 30) {
+        $rows[] = $r;
+    } elseif ($vista === 'todos') {
+        $rows[] = $r;
+    }
+}
 
 $just_map = [];
 if (!empty($rows)) {
@@ -76,142 +108,166 @@ if (!empty($rows)) {
     }
 }
 
+$periodos = $pdo->query("SELECT DISTINCT periodo FROM inscripciones ORDER BY periodo DESC")->fetchAll(PDO::FETCH_COLUMN);
+if (!in_array($periodo_actual, $periodos, true)) {
+    array_unshift($periodos, $periodo_actual);
+}
 $carreras = $pdo->query("SELECT id, CONCAT(nombre, ' (', nivel, ')') as label FROM carreras ORDER BY nombre")->fetchAll();
-
 $niveles = $pdo->query("SELECT DISTINCT trayecto FROM cursos ORDER BY trayecto")->fetchAll(PDO::FETCH_COLUMN);
 
-$cursos_lista = [];
-foreach ($rows as $r) {
-    $cursos_lista[$r['codigo']] = ['nombre' => $r['curso'], 'codigo' => $r['codigo']];
+function ausenciasTabUrl(string $targetVista, string $periodo, string $carrera, int $nivel, string $curso): string {
+    return '?' . http_build_query([
+        'vista' => $targetVista,
+        'periodo' => $periodo,
+        'carrera' => $carrera,
+        'nivel' => $nivel,
+        'curso' => $curso,
+    ]);
 }
-ksort($cursos_lista);
-
-require_once __DIR__ . '/includes/header.php';
 ?>
-<div id="admin-dashboard">
-    <button class="btn" style="margin-bottom:15px;background:#eee;color:var(--text-dark)" onclick="window.location.href='/admin/index.php'">
-        ⬅ Volver al Panel
-    </button>
-    <h2 style="color:var(--primary);margin-bottom:10px">Ausencias Prolongadas</h2>
-    <p style="margin-bottom:20px;color:#666">Detección de patrones de inasistencia por estudiante y curso</p>
 
-    <div class="card" style="margin-bottom:20px">
-        <form method="get" class="filters" onkeydown="if(event.key==='Enter'){event.preventDefault();this.querySelector('button[type=submit]').click()}">
-            <select name="periodo">
-                <?php
-                $periodos = $pdo->query("SELECT DISTINCT periodo FROM inscripciones ORDER BY periodo DESC")->fetchAll(PDO::FETCH_COLUMN);
-                foreach ($periodos as $p):
-                ?>
-                <option value="<?= htmlspecialchars($p) ?>" <?= $filtro_periodo === $p ? 'selected' : '' ?>><?= htmlspecialchars($p) ?></option>
+<div id="admin-ausencias">
+    <div class="admin-page-header">
+        <div>
+            <h2>Alertas de Ausencias Prolongadas</h2>
+            <p>Seguimiento de inasistencias por estudiante y materia (Preventivo ≥25% · Crítico ≥30%)</p>
+        </div>
+    </div>
+
+    <div class="admin-tabs">
+        <a class="admin-tab <?= $vista === 'riesgo' ? 'active' : '' ?>" href="<?= htmlspecialchars(ausenciasTabUrl('riesgo', $filtro_periodo, $filtro_carrera, $filtro_nivel, $filtro_curso)) ?>">
+            <span>En riesgo (≥25%)</span>
+            <span class="tab-count"><?= $cnt_riesgo ?></span>
+        </a>
+        <a class="admin-tab <?= $vista === 'criticos' ? 'active' : '' ?>" href="<?= htmlspecialchars(ausenciasTabUrl('criticos', $filtro_periodo, $filtro_carrera, $filtro_nivel, $filtro_curso)) ?>">
+            <span>Críticos (≥30%)</span>
+            <span class="tab-count"><?= $cnt_criticos ?></span>
+        </a>
+        <a class="admin-tab <?= $vista === 'preventivo' ? 'active' : '' ?>" href="<?= htmlspecialchars(ausenciasTabUrl('preventivo', $filtro_periodo, $filtro_carrera, $filtro_nivel, $filtro_curso)) ?>">
+            <span>Preventivo (25–29%)</span>
+            <span class="tab-count"><?= $cnt_preventivo ?></span>
+        </a>
+        <a class="admin-tab <?= $vista === 'todos' ? 'active' : '' ?>" href="<?= htmlspecialchars(ausenciasTabUrl('todos', $filtro_periodo, $filtro_carrera, $filtro_nivel, $filtro_curso)) ?>">
+            <span>Todos los registros</span>
+            <span class="tab-count"><?= $cnt_todos ?></span>
+        </a>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+        <form method="get" class="filters" style="margin-bottom:12px;" onkeydown="if(event.key==='Enter'){event.preventDefault();this.querySelector('button[type=submit]').click()}">
+            <input type="hidden" name="vista" value="<?= htmlspecialchars($vista) ?>" />
+            <select name="periodo" aria-label="Período">
+                <?php foreach ($periodos as $p): ?>
+                <option value="<?= htmlspecialchars($p) ?>" <?= $filtro_periodo === $p ? 'selected' : '' ?>>Período <?= htmlspecialchars($p) ?></option>
                 <?php endforeach; ?>
             </select>
-            <select name="carrera">
+            <select name="carrera" aria-label="Carrera">
                 <option value="">Todas las carreras</option>
                 <?php foreach ($carreras as $c): ?>
                 <option value="<?= $c['id'] ?>" <?= $filtro_carrera == $c['id'] ? 'selected' : '' ?>><?= htmlspecialchars($c['label']) ?></option>
                 <?php endforeach; ?>
             </select>
-            <select name="nivel">
+            <select name="nivel" aria-label="Nivel">
                 <option value="0">Todos los niveles</option>
                 <?php foreach ($niveles as $n): ?>
-                <option value="<?= $n ?>" <?= $filtro_nivel === (int)$n ? 'selected' : '' ?>>Nivel <?= $n ?></option>
+                <option value="<?= $n ?>" <?= $filtro_nivel === (int)$n ? 'selected' : '' ?>>Nivel <?= (int)$n ?></option>
                 <?php endforeach; ?>
             </select>
-            <select name="min_pct">
-                <option value="0" <?= $filtro_min_pct === 0 ? 'selected' : '' ?>>Mostrar todos</option>
-                <option value="25" <?= $filtro_min_pct === 25 ? 'selected' : '' ?>>≥ 25% (en riesgo)</option>
-                <option value="30" <?= $filtro_min_pct === 30 ? 'selected' : '' ?>>≥ 30% (crítico)</option>
-                <option value="50" <?= $filtro_min_pct === 50 ? 'selected' : '' ?>>≥ 50% (muy crítico)</option>
+            <select name="curso" aria-label="Materia">
+                <option value="">Todas las materias</option>
+                <?php foreach ($cursos_lista as $cl): ?>
+                <option value="<?= htmlspecialchars($cl['codigo']) ?>" <?= $filtro_curso === $cl['codigo'] ? 'selected' : '' ?>>
+                    <?= htmlspecialchars($cl['nombre'] . ' (' . $cl['codigo'] . ')') ?>
+                </option>
+                <?php endforeach; ?>
             </select>
-            <button type="submit" class="btn btn-primary">Filtrar</button>
+            <button type="submit" class="btn btn-primary">Aplicar</button>
+            <a href="ausencias.php?vista=<?= htmlspecialchars($vista) ?>" class="btn btn-ghost">Limpiar</a>
         </form>
-    </div>
-
-    <?php
-    $en_riesgo = 0;
-    $criticos = 0;
-    foreach ($rows as $r) {
-        if ((int)$r['pct_ausencia'] >= 30) $criticos++;
-        elseif ((int)$r['pct_ausencia'] >= 25) $en_riesgo++;
-    }
-    ?>
-
-    <div class="dashboard-cards" style="margin-bottom:20px">
-        <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">En Riesgo (25-29%)</p>
-            <p style="font-size:24px;color:#e67e22;font-weight:bold;margin-top:5px"><?= $en_riesgo ?></p>
-        </div>
-        <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Críticos (≥30%)</p>
-            <p style="font-size:24px;color:#dc3545;font-weight:bold;margin-top:5px"><?= $criticos ?></p>
-        </div>
-        <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Registros Analizados</p>
-            <p style="font-size:24px;color:var(--primary);font-weight:bold;margin-top:5px"><?= count($rows) ?></p>
-        </div>
-        <div class="card" style="text-align:center;padding:15px">
-            <p style="font-size:12px;color:#666;font-weight:bold">Umbral Aplicado</p>
-            <p style="font-size:20px;color:var(--primary);font-weight:bold;margin-top:5px"><?= $filtro_min_pct > 0 ? "≥ {$filtro_min_pct}%" : 'Todos' ?></p>
-        </div>
-    </div>
-
-    <div class="card" style="margin-bottom:15px">
-        <input type="text" id="search-ausencias" placeholder="Buscar por nombre o cédula..." oninput="filtrarAusencias(this.value)" style="width:100%;padding:12px;border:1px solid var(--border-color);border-radius:6px;font-size:14px;box-sizing:border-box;">
+        <input type="text" id="search-ausencias" placeholder="Filtrar esta lista por nombre o cédula del estudiante..." oninput="filtrarAusencias(this.value)" style="margin-bottom:0;" />
     </div>
 
     <div class="card">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:15px;">
-            <h3 style="color:var(--primary);margin:0;">Detalle por Estudiante y Curso</h3>
-            <div id="curso-chips" style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button class="btn btn-primary" style="padding:4px 10px;font-size:12px;" onclick="filtrarCurso('')">Todos</button>
-                <?php foreach ($cursos_lista as $c): ?>
-                <button class="btn" style="padding:4px 10px;font-size:12px;background:var(--bg-light);" data-codigo="<?= htmlspecialchars($c['codigo']) ?>" onclick="filtrarCurso('<?= htmlspecialchars($c['codigo']) ?>')"><?= htmlspecialchars($c['codigo']) ?></button>
-                <?php endforeach; ?>
-            </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <h3 style="color:var(--primary);margin:0;font-size:16px;">Casos por Estudiante y Materia</h3>
+            <span id="ausencias-count-label" class="tabular-num" style="font-size:13px;color:#555555;">
+                Mostrando <?= count($rows) ?> registro(s)
+            </span>
         </div>
         <div style="overflow-x:auto">
-            <table>
+            <table style="margin-top:0;font-size:13px;">
                 <thead>
                     <tr>
-                        <th>Cédula</th>
                         <th>Estudiante</th>
                         <th>Materia</th>
-                        <th>Carrera</th>
-                        <th>Nivel</th>
-                        <th>Sec.</th>
-                        <th>Total</th>
-                        <th style="color:green">P</th>
-                        <th style="color:#e67e22" title="Con retraso">T</th>
-                        <th style="color:#dc3545" title="Inasistencia">A</th>
-                        <th style="color:#008b8b">J</th>
-                        <th title="Porcentaje de inasistencia">% Aus.</th>
+                        <th>Estado</th>
+                        <th style="text-align:center;">Sesiones</th>
+                        <th style="text-align:center;">Puntual</th>
+                        <th style="text-align:center;">Tarde</th>
+                        <th style="text-align:center;">Ausente</th>
+                        <th style="text-align:center;">Justif.</th>
+                        <th>% Inasistencia</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php if (count($rows) === 0): ?>
-                    <tr><td colspan="12" style="text-align:center;color:#888;padding:20px">No se encontraron registros con los filtros seleccionados</td></tr>
+                    <tr><td colspan="9" style="text-align:center;color:#666666;padding:24px;">No hay estudiantes que cumplan este criterio con los filtros aplicados.</td></tr>
                     <?php else: ?>
                     <?php foreach ($rows as $r):
                         $pct = (int)$r['pct_ausencia'];
-                        $color = $pct >= 30 ? '#dc3545' : ($pct >= 25 ? '#e67e22' : 'green');
+                        if ($pct >= 30) {
+                            $badgeClass = 'badge-critico';
+                            $badgeLabel = 'Crítico';
+                            $barColor = '#ef4444';
+                            $textColor = '#b91c1c';
+                        } elseif ($pct >= 25) {
+                            $badgeClass = 'badge-riesgo';
+                            $badgeLabel = 'En riesgo';
+                            $barColor = '#f59e0b';
+                            $textColor = '#b45309';
+                        } else {
+                            $badgeClass = 'badge-ok';
+                            $badgeLabel = 'Regular';
+                            $barColor = '#22c55e';
+                            $textColor = '#15803d';
+                        }
                         $justs = $just_map[$r['insc_id']] ?? [];
                     ?>
-                    <tr class="ausencia-row" data-nombre="<?= htmlspecialchars($r['estudiante'])?>" data-cedula="<?= htmlspecialchars($r['cedula'])?>" data-curso="<?= htmlspecialchars($r['codigo'])?>">
-                        <td><?= htmlspecialchars($r['cedula']) ?></td>
-                        <td style="font-weight:bold"><?= htmlspecialchars($r['estudiante']) ?></td>
+                    <tr class="ausencia-row" data-nombre="<?= htmlspecialchars($r['estudiante']) ?>" data-cedula="<?= htmlspecialchars($r['cedula']) ?>">
+                        <td>
+                            <strong style="display:block;color:var(--text-dark);"><?= htmlspecialchars($r['estudiante']) ?></strong>
+                            <small class="tabular-num" style="color:#666666;"><?= htmlspecialchars($r['cedula']) ?></small>
+                        </td>
                         <td>
                             <strong style="color:var(--primary);display:block;"><?= htmlspecialchars($r['curso']) ?></strong>
-                            <small style="color:#666;"><?= htmlspecialchars($r['codigo']) ?></small>
+                            <small style="color:#666666;">
+                                <?= htmlspecialchars($r['codigo']) ?>
+                                <?= $r['seccion'] ? ' · Sec. ' . htmlspecialchars($r['seccion']) : '' ?>
+                                · <?= htmlspecialchars($r['carrera']) ?> (Nivel <?= (int)$r['trayecto'] ?>)
+                            </small>
                         </td>
-                        <td><?= htmlspecialchars($r['carrera']) ?></td>
-                        <td>Nivel <?= (int)$r['trayecto'] ?></td>
-                        <td><?= htmlspecialchars($r['seccion']) ?></td>
-                        <td><?= $r['total_sesiones'] ?></td>
-                        <td style="color:green;font-weight:bold"><?= $r['presentes'] ?></td>
-                        <td style="color:#e67e22;font-weight:bold"><?= $r['tardes'] ?></td>
-                        <td style="color:#dc3545;font-weight:bold"><?= $r['ausencias'] ?></td>
-                        <td style="cursor:pointer;color:#008b8b;font-weight:bold" onclick='abrirJustAdmin(<?= json_encode($justs) ?>)'><?= $r['justificados'] ?></td>
-                        <td style="color:<?= $color ?>;font-weight:bold"><?= $pct ?>%</td>
+                        <td><span class="status-badge <?= $badgeClass ?>"><?= $badgeLabel ?></span></td>
+                        <td class="tabular-num" style="text-align:center;"><?= (int)$r['total_sesiones'] ?></td>
+                        <td class="tabular-num" style="text-align:center;color:#15803d;font-weight:700;"><?= (int)$r['presentes'] ?></td>
+                        <td class="tabular-num" style="text-align:center;color:#b45309;font-weight:700;"><?= (int)$r['tardes'] ?></td>
+                        <td class="tabular-num" style="text-align:center;color:#b91c1c;font-weight:700;"><?= (int)$r['ausencias'] ?></td>
+                        <td class="tabular-num" style="text-align:center;">
+                            <?php if ((int)$r['justificados'] > 0): ?>
+                                <button type="button" onclick='abrirJustAdmin(<?= json_encode($justs, JSON_HEX_APOS | JSON_HEX_QUOT) ?>)' style="background:#f0fdfa;border:1px solid #99f6e4;color:#0f766e;font-weight:700;padding:2px 8px;border-radius:4px;cursor:pointer;font-size:12px;">
+                                    <?= (int)$r['justificados'] ?> ver
+                                </button>
+                            <?php else: ?>
+                                <span style="color:#595959;">0</span>
+                            <?php endif; ?>
+                        </td>
+                        <td style="min-width:110px;">
+                            <div style="display:flex;align-items:center;gap:8px;">
+                                <div style="flex:1;height:6px;background:#e2e8f0;border-radius:4px;overflow:hidden;min-width:50px;">
+                                    <div style="width:<?= min(100, $pct) ?>%;height:100%;background:<?= $barColor ?>;"></div>
+                                </div>
+                                <span class="tabular-num" style="color:<?= $textColor ?>;font-weight:700;min-width:34px;text-align:right;"><?= $pct ?>%</span>
+                            </div>
+                        </td>
                     </tr>
                     <?php endforeach; ?>
                     <?php endif; ?>
@@ -226,7 +282,7 @@ require_once __DIR__ . '/includes/header.php';
         <h4 style="color:var(--primary);margin:0 0 15px 0;font-size:15px;">Justificaciones</h4>
         <div id="just-admin-lista"></div>
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-            <button class="btn" onclick="cerrarJustAdmin()" style="padding:8px 16px;">Cerrar</button>
+            <button type="button" class="btn btn-ghost" onclick="cerrarJustAdmin()" style="padding:8px 16px;">Cerrar</button>
         </div>
     </div>
 </div>
@@ -235,7 +291,7 @@ require_once __DIR__ . '/includes/header.php';
 function abrirJustAdmin(justs) {
     var container = document.getElementById('just-admin-lista');
     if (!justs || justs.length === 0) {
-        container.innerHTML = '<p style="color:#999;font-size:14px;">Sin justificaciones registradas.</p>';
+        container.innerHTML = '<p style="color:#666;font-size:14px;">Sin justificaciones registradas.</p>';
     } else {
         var html = '';
         justs.forEach(function(j) {
@@ -256,30 +312,18 @@ function cerrarJustAdmin() {
     document.getElementById('popup-just-admin').classList.remove('show');
 }
 
-var cursoActivo = '';
-
 function filtrarAusencias(valor) {
     var q = valor.toLowerCase().trim();
-    var filas = document.querySelectorAll('.ausencia-row');
-    filas.forEach(function(f) {
+    var visibles = 0;
+    document.querySelectorAll('.ausencia-row').forEach(function(f) {
         var nom = (f.getAttribute('data-nombre') || '').toLowerCase();
         var ced = (f.getAttribute('data-cedula') || '').toLowerCase();
-        var cur = f.getAttribute('data-curso') || '';
-        var coincideTexto = !q || nom.indexOf(q) !== -1 || ced.indexOf(q) !== -1;
-        var coincideCurso = !cursoActivo || cur === cursoActivo;
-        f.style.display = (coincideTexto && coincideCurso) ? '' : 'none';
+        var ok = !q || nom.indexOf(q) !== -1 || ced.indexOf(q) !== -1;
+        f.style.display = ok ? '' : 'none';
+        if (ok) visibles++;
     });
-}
-
-function filtrarCurso(codigo) {
-    cursoActivo = codigo;
-    document.querySelectorAll('#curso-chips .btn').forEach(function(b) {
-        var esActivo = (b.getAttribute('data-codigo') || '') === codigo || (!codigo && !b.getAttribute('data-codigo'));
-        b.className = esActivo ? 'btn btn-primary' : 'btn';
-        b.style.cssText = esActivo ? 'padding:4px 10px;font-size:12px;' : 'padding:4px 10px;font-size:12px;background:var(--bg-light);';
-    });
-    var search = document.getElementById('search-ausencias');
-    filtrarAusencias(search ? search.value : '');
+    var lbl = document.getElementById('ausencias-count-label');
+    if (lbl) lbl.textContent = 'Mostrando ' + visibles + ' registro(s)';
 }
 </script>
 

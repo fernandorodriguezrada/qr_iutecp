@@ -56,7 +56,7 @@ function importar_csv_profesores($pdo, $archivo) {
         }
     }
     if ($asignados > 0) {
-        $errores[] = "[Info] $asignados cursos asignados a profesores automaticamente.";
+        $errores[] = "[Info] $asignados materias asignadas a profesores automáticamente.";
     }
 
     return ["ok" => true, "insertados" => $insertados, "errores" => $errores];

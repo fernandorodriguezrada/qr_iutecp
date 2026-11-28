@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# SISTEMA DE ASISTENCIA QR - IUTECP
-# Instalador Autónomo Todo-Terreno para Entorno de Producción Local
-# ==============================================================================
 set -euo pipefail
 
 RED='\033[0;31m'
@@ -18,7 +14,6 @@ echo -e "${BLUE}${BOLD}  Instalador de Producción Autónomo (Red Local)       $
 echo -e "${BLUE}${BOLD}======================================================${NC}"
 echo ""
 
-# 1. Comprobar permisos y herramientas necesarias
 if [ "$(id -u)" -eq 0 ]; then
     SUDO=""
 else
@@ -36,7 +31,6 @@ if ! command -v docker >/dev/null 2>&1; then
     $SUDO systemctl enable --now docker
 fi
 
-# Detectar comando docker compose
 if docker compose version >/dev/null 2>&1; then
     DOCKER_COMPOSE="docker compose"
 elif command -v docker-compose >/dev/null 2>&1; then
@@ -49,14 +43,8 @@ fi
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-# 2. Detección automática de la IP en la Red Local
 echo -e "${BLUE}[1/5] Detectando interfaz e IP en la red local...${NC}"
-LOCAL_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7}' | tr -d '\n' || true)
-
-if [ -z "$LOCAL_IP" ]; then
-    # Alternativa si no hay gateway/internet activo
-    LOCAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}' | tr -d '\n' || true)
-fi
+LOCAL_IP=$(ip -4 addr show scope global | grep -v 'docker\|br-\|veth' | awk '/inet / {print $2}' | cut -d/ -f1 | head -n1 || true)
 
 if [ -z "$LOCAL_IP" ]; then
     LOCAL_IP="127.0.0.1"
@@ -69,7 +57,6 @@ DOMAIN_DUCK="asistencias-iutecp.duckdns.org"
 DOMAIN_EDU="asistencias.iutecp.edu.ve"
 DOMAIN_LOCAL="asistencias.local"
 
-# Sincronización automática con DuckDNS si hay conexión
 DUCK_CONF="$PROJECT_ROOT/deploy/.duckdns.env"
 if [ -f "$DUCK_CONF" ]; then
     source "$DUCK_CONF"
@@ -84,15 +71,12 @@ if [ -f "$DUCK_CONF" ]; then
     fi
 fi
 
-# 3. Configuración de DNS Local (dnsmasq) y mDNS (Avahi)
 echo -e "${BLUE}[2/5] Configurando resolución de dominios (${DOMAIN_DUCK}, ${DOMAIN_EDU} y ${DOMAIN_LOCAL})...${NC}"
 
-# Generar archivo de configuración de dnsmasq con la IP real detectada
 mkdir -p "$PROJECT_ROOT/deploy/dnsmasq"
 sed "s/__SERVER_IP__/$LOCAL_IP/g" "$PROJECT_ROOT/deploy/dnsmasq/dnsmasq.conf" > "$PROJECT_ROOT/deploy/dnsmasq/dnsmasq.generated.conf"
 echo -e "${GREEN}  ✓ Servidor DNS local configurado para resolver hacia ${LOCAL_IP}.${NC}"
 
-# Si systemd-resolved está usando el puerto 53 en el host, liberar o bindear según corresponda
 if $SUDO ss -ulpn | grep -q ":53 "; then
     echo -e "${YELLOW}  [i] Desactivando DNSStubListener de systemd-resolved para liberar el puerto 53...${NC}"
     $SUDO mkdir -p /etc/systemd/resolved.conf.d/
@@ -100,7 +84,6 @@ if $SUDO ss -ulpn | grep -q ":53 "; then
     $SUDO systemctl restart systemd-resolved || true
 fi
 
-# Configurar Avahi (mDNS) para compatibilidad con teléfonos Apple / Android modernos
 if command -v avahi-daemon >/dev/null 2>&1; then
     if [ -f /etc/avahi/avahi-daemon.conf ]; then
         $SUDO sed -i 's/^#host-name=.*$/host-name=asistencias/' /etc/avahi/avahi-daemon.conf 2>/dev/null || true
@@ -110,7 +93,6 @@ if command -v avahi-daemon >/dev/null 2>&1; then
     echo -e "${GREEN}  ✓ Anunciando ${DOMAIN_LOCAL} mediante mDNS.${NC}"
 fi
 
-# 4. Generación y verificación de Certificados SSL
 echo -e "${BLUE}[3/5] Configurando certificados SSL para HTTPS...${NC}"
 SSL_DIR="$PROJECT_ROOT/deploy/ssl"
 mkdir -p "$SSL_DIR"
@@ -164,18 +146,15 @@ EOF
     echo -e "    - IP: ${LOCAL_IP}"
 fi
 
-# 5. Despliegue de Contenedores Docker de Producción
 echo -e "${BLUE}[4/5] Levantando pila de producción (MariaDB 11.8 + PHP 8.2-FPM + Nginx + DNS)...${NC}"
 
-# Si DDEV está corriendo en esta máquina, detenerlo para liberar los puertos 80/443
 if command -v ddev >/dev/null 2>&1 && ddev describe >/dev/null 2>&1; then
-    echo -e "${YELLOW}  [i] Deteniendo DDEV para liberar puertos de red...${NC}"
-    ddev stop >/dev/null 2>&1 || true
+    echo -e "${YELLOW}  [i] Apagando DDEV y ddev-router por completo para liberar puertos 80/443...${NC}"
+    ddev poweroff >/dev/null 2>&1 || true
 fi
 
 $DOCKER_COMPOSE -f docker-compose.prod.yml up -d --build
 
-# 6. Verificación de Salud
 echo -e "${BLUE}[5/5] Verificando salud del sistema...${NC}"
 sleep 5
 
@@ -206,6 +185,6 @@ echo -e "  👤 ${BOLD}Credenciales predeterminadas de Administrador:${NC}"
 echo -e "     • Usuario: ${BOLD}admin${NC}"
 echo -e "     • Clave:   ${BOLD}12344321${NC}"
 echo ""
-echo -e "  📌 ${BOLD}Para detener el sistema:${NC}"
-echo -e "     docker compose -f docker-compose.prod.yml down"
+echo -e "  📌 ${BOLD}Para detener el sistema y volver a desarrollo:${NC}"
+echo -e "     ./bin/mode-dev.sh"
 echo ""

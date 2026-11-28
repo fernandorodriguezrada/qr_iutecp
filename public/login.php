@@ -10,6 +10,19 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
+$ip_cliente = obtenerIpCliente();
+$stmt_rate = $pdo->prepare("
+    SELECT COUNT(*) FROM auditoria
+    WHERE accion = 'Inicio de sesión fallido'
+      AND ip_address = ?
+      AND created_at >= (NOW() - INTERVAL 15 MINUTE)
+");
+$stmt_rate->execute([$ip_cliente]);
+if ((int)$stmt_rate->fetchColumn() >= 10) {
+    header('Location: index.php?error=bloqueado');
+    exit;
+}
+
 $login_tipo = trim($_POST['login_tipo'] ?? 'usuario');
 $username_input = trim($_POST['username'] ?? '');
 $cedula_input = trim($_POST['cedula'] ?? '');
@@ -28,6 +41,7 @@ if ($login_tipo === 'admin') {
     $usuario = $stmt->fetch();
 
     if (!$usuario) {
+        registrarAuditoria($pdo, null, 'Inicio de sesión fallido', 'Usuario admin no encontrado');
         header('Location: index.php?error=credenciales');
         exit;
     }
@@ -63,6 +77,7 @@ if ($login_tipo === 'admin') {
     }
 
     if (!$usuario) {
+        registrarAuditoria($pdo, null, 'Inicio de sesión fallido', 'Usuario admin no encontrado');
         header('Location: index.php?error=credenciales');
         exit;
     }
@@ -74,6 +89,7 @@ if ($login_tipo === 'admin') {
 }
 
 if (!password_verify($password, $usuario['password_hash'])) {
+    registrarAuditoria($pdo, (int)$usuario['id'], 'Inicio de sesión fallido', 'Contraseña incorrecta');
     header('Location: index.php?error=credenciales');
     exit;
 }
@@ -83,6 +99,7 @@ if (!$usuario['activo']) {
     exit;
 }
 
+session_regenerate_id(true);
 $_SESSION['usuario_id'] = (int)$usuario['id'];
 $_SESSION['cedula'] = $usuario['cedula'];
 $_SESSION['nombre'] = $usuario['nombre_completo'];

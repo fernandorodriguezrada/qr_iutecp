@@ -99,6 +99,8 @@ $error = $_GET['error'] ?? '';
                 <div class="error-msg">Las cuentas de administrador deben ingresar exclusivamente desde el <strong>Acceso para administradores</strong>.</div>
             <?php elseif ($error === 'acceso_denegado_usuario'): ?>
                 <div class="error-msg">Este formulario es exclusivo para administradores. Profesores y estudiantes deben ingresar en su sección correspondiente.</div>
+            <?php elseif ($error === 'bloqueado'): ?>
+                <div class="error-msg">Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentar.</div>
             <?php endif; ?>
 
             <div id="login-section" class="login-section">
@@ -134,17 +136,27 @@ $error = $_GET['error'] ?? '';
 
     <?php
     $host_actual = $_SERVER['HTTP_HOST'] ?? '';
-    $is_local_ddev = strpos($host_actual, 'ddev.site') !== false;
+    $is_local_ddev = (getenv('IS_DDEV_PROJECT') === 'true') || strpos($host_actual, 'ddev.site') !== false || strpos($host_actual, ':8443') !== false;
     if ($is_local_ddev):
+        $host_ip_file = dirname(__DIR__) . '/.host_ip';
+        $host_ip = file_exists($host_ip_file) ? trim(file_get_contents($host_ip_file)) : '';
+        $ip_url = $host_ip ? "https://{$host_ip}:8443" : APP_URL;
     ?>
     <div id="acceso-banner" style="position:fixed;bottom:0;left:0;right:0;background:var(--primary);color:#fff;text-align:center;padding:6px 10px;font-size:13px;z-index:999;display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;">
         <span><strong>Acceso local DDEV:</strong></span>
-        <span id="url-acceso" style="background:rgba(255,255,255,0.2);padding:2px 10px;border-radius:3px;font-family:monospace;cursor:pointer;" onclick="copiarUrl()"><?= htmlspecialchars(APP_URL) ?></span>
+        <span id="url-acceso" style="background:rgba(255,255,255,0.2);padding:2px 10px;border-radius:3px;font-family:monospace;cursor:pointer;" onclick="copiarUrl()" title="Clic para copiar"><?= htmlspecialchars($ip_url) ?></span>
     </div>
     <?php endif; ?>
 
     <script>
     document.addEventListener('DOMContentLoaded', function() {
+        if (window.location.hostname.match(/^\d+\.\d+\.\d+\.\d+$/)) {
+            var banner = document.getElementById('acceso-banner');
+            if (banner) {
+                banner.style.display = 'none';
+            }
+        }
+
         document.querySelectorAll('form').forEach(function(f) {
             f.addEventListener('submit', function() {
                 if (document.activeElement && typeof document.activeElement.blur === 'function') {
@@ -155,44 +167,32 @@ $error = $_GET['error'] ?? '';
         });
     });
 
-    
     function validarCedulaUsuario(e) {
         var input = document.getElementById('input-cedula');
         var alerta = document.getElementById('cedula-alerta');
         if (!input) return true;
         var valor = input.value.trim();
 
-        if (valor === 'alumno' || valor === 'profesor') {
-            if (alerta) alerta.style.display = 'none';
-            return true;
-        }
-
         if (/[a-zA-Z]/.test(valor)) {
             e.preventDefault();
-            if (alerta) {
-                alerta.textContent = 'Coloque solo los números de su cédula (sin "V" ni letras, la "V" ya está incluida).';
-                alerta.style.display = 'block';
-            }
+            alerta.textContent = 'Coloque solo los números (sin la letra "V").';
+            alerta.style.display = 'block';
             input.focus();
             return false;
         }
 
         if (/[\.\,\-\s]/.test(valor)) {
             e.preventDefault();
-            if (alerta) {
-                alerta.textContent = 'Coloque solo los números seguidos, sin puntos, comas ni espacios (ej: 31853086).';
-                alerta.style.display = 'block';
-            }
+            alerta.textContent = 'Sin puntos ni espacios (ej: 31853086).';
+            alerta.style.display = 'block';
             input.focus();
             return false;
         }
 
-        if (!/^[0-9]{4,10}$/.test(valor)) {
+        if (!/^[0-9]+$/.test(valor)) {
             e.preventDefault();
-            if (alerta) {
-                alerta.textContent = 'Ingrese un número de cédula válido (únicamente números).';
-                alerta.style.display = 'block';
-            }
+            alerta.textContent = 'Ingrese un número de cédula válido.';
+            alerta.style.display = 'block';
             input.focus();
             return false;
         }
@@ -227,21 +227,26 @@ $error = $_GET['error'] ?? '';
             adminSection.style.display = 'block';
         }
     }
+
     function copiarUrl() {
-        var url = document.getElementById('url-acceso').textContent;
-        var msg = document.getElementById('copiar-msg');
-        try {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(url).then(function() {
-                    msg.textContent = '✅ Copiado';
-                    setTimeout(function() { msg.textContent = '📋'; }, 2000);
-                }).catch(function() { fallbackCopiar(url, msg); });
-            } else {
-                fallbackCopiar(url, msg);
-            }
-        } catch(e) { fallbackCopiar(url, msg); }
+        var el = document.getElementById('url-acceso');
+        if (!el) return;
+        var originalText = el.textContent;
+        var url = originalText.trim();
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(function() {
+                el.textContent = '¡Copiado!';
+                setTimeout(function() { el.textContent = originalText; }, 1500);
+            }).catch(function() {
+                fallbackCopiar(url, el, originalText);
+            });
+        } else {
+            fallbackCopiar(url, el, originalText);
+        }
     }
-    function fallbackCopiar(url, msg) {
+
+    function fallbackCopiar(url, el, originalText) {
         var ta = document.createElement('textarea');
         ta.value = url;
         ta.style.position = 'fixed';
@@ -250,13 +255,14 @@ $error = $_GET['error'] ?? '';
         ta.select();
         try {
             document.execCommand('copy');
-            msg.textContent = '✅ Copiado';
-        } catch(e) {
-            msg.textContent = '❌ Error';
-        }
+            if (el) {
+                el.textContent = '¡Copiado!';
+                setTimeout(function() { el.textContent = originalText; }, 1500);
+            }
+        } catch(e) {}
         document.body.removeChild(ta);
-        setTimeout(function() { msg.textContent = '📋'; }, 2000);
     }
+
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', function() {
             setTimeout(function() {

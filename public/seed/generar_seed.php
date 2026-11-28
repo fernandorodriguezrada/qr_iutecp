@@ -105,32 +105,4 @@ foreach ($estudiantes as $e) {
 fclose($ins_csv);
 echo "✓ seed/inscripciones.csv (inscripciones con seccion)\n";
 
-$notas_csv = fopen(__DIR__ . '/notas.csv', 'w');
-fprintf($notas_csv, chr(0xEF).chr(0xBB).chr(0xBF));
-fputcsv($notas_csv, ['cedula', 'codigo_materia', 'seccion', 'periodo', 'nota'], ',', '"', '');
-
-$cont = 0;
-$carrera_cont = [];
-foreach ($estudiantes as $e) {
-    if (!isset($carrera_cont[$e['carrera_id']])) $carrera_cont[$e['carrera_id']] = 0;
-    $idx = $carrera_cont[$e['carrera_id']]++;
-    $seccion = ($idx < 4) ? '1D1' : '1D2';
-
-    $cursos = $cursos_por_carrera[$e['carrera_id']] ?? [];
-    $total = count($cursos);
-    if ($total < 2) continue;
-
-    $num_cursos = min(3 + ($cont % 3), $total);
-    for ($j = 0; $j < $num_cursos; $j++) {
-        $codigo = $cursos[($cont + $j) % $total];
-        if ($cont % 5 !== 0) {
-            $nota = rand(0, 100);
-            fputcsv($notas_csv, [$e['cedula'], $codigo, $seccion, $periodo, $nota], ',', '"', '');
-        }
-    }
-    $cont++;
-}
-fclose($notas_csv);
-echo "✓ seed/notas.csv (notas — archivo de uso continuo)\n";
-
 echo "\n--- Archivos generados en seed/ ---\n";

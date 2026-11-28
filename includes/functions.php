@@ -60,9 +60,9 @@ function generarUsername(PDO $pdo, string $nombre_completo): string {
     if ((int)$stmt->fetchColumn() === 0) return $base;
 
     $stmt = $pdo->prepare("SELECT username FROM usuarios WHERE username REGEXP ? ORDER BY id DESC LIMIT 1");
-    $stmt->execute(['^' . preg_quote($base, '/') . '\d+$']);
+    $stmt->execute(['^' . preg_quote($base, '/') . '\\d+$']);
     $last = $stmt->fetchColumn();
-    if ($last && preg_match('/\d+$/', $last, $m)) return $base . ((int)$m[0] + 1);
+    if ($last && preg_match('/\\d+$/', $last, $m)) return $base . ((int)$m[0] + 1);
 
     return $base . '2';
 }
@@ -76,4 +76,51 @@ function obtenerUsuariosPorRol(PDO $pdo, string $rol): array {
     $stmt = $pdo->prepare("SELECT id, cedula, nombre_completo, email, activo FROM usuarios WHERE rol = ? AND activo = 1 ORDER BY nombre_completo");
     $stmt->execute([$rol]);
     return $stmt->fetchAll();
+}
+
+function generarQRSvg(string $codigo): string {
+    require_once __DIR__ . '/phpqrcode/qrlib.php';
+    $enc = QRencode::factory(QR_ECLEVEL_L, 3, 2);
+    $matrix = $enc->encode($codigo);
+    $size = count($matrix);
+    $path = '';
+    for ($y = 0; $y < $size; $y++) {
+        for ($x = 0; $x < $size; $x++) {
+            if ($matrix[$y][$x] === '1' || $matrix[$y][$x] === 1) {
+                $path .= "M{$x},{$y}h1v1h-1z";
+            }
+        }
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' . $size . ' ' . $size . '" width="100%" height="100%" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/><path d="' . $path . '" fill="#000000"/></svg>';
+}
+
+function generarPayloadQRRotativo(int $sesion_id, string $secreto, ?int $timestamp = null, int $intervalo = 0): string {
+    $paso = $intervalo > 0 ? $intervalo : (defined('QR_ROTATION_SECONDS') ? QR_ROTATION_SECONDS : 15);
+    $ts = $timestamp ?? time();
+    $slot = (int)floor($ts / $paso);
+    $firma = substr(hash_hmac('sha256', $sesion_id . ':' . $slot, $secreto), 0, 16);
+    return "QR1:{$sesion_id}:{$slot}:{$firma}";
+}
+
+function validarPayloadQRRotativo(string $payload, int $sesion_id, string $secreto, ?int $timestamp = null, int $intervalo = 0): array {
+    if (!preg_match('/^QR1:(\d+):(\d+):([a-f0-9]{16})$/', $payload, $m)) {
+        return ['valido' => false, 'motivo' => 'formato'];
+    }
+    $p_sesion = (int)$m[1];
+    $p_slot = (int)$m[2];
+    $p_firma = $m[3];
+    if ($p_sesion !== $sesion_id) {
+        return ['valido' => false, 'motivo' => 'sesion'];
+    }
+    $paso = $intervalo > 0 ? $intervalo : (defined('QR_ROTATION_SECONDS') ? QR_ROTATION_SECONDS : 15);
+    $ts = $timestamp ?? time();
+    $slot_actual = (int)floor($ts / $paso);
+    $firma_esperada = substr(hash_hmac('sha256', $sesion_id . ':' . $p_slot, $secreto), 0, 16);
+    if (!hash_equals($firma_esperada, $p_firma)) {
+        return ['valido' => false, 'motivo' => 'firma'];
+    }
+    if ($p_slot < ($slot_actual - 1) || $p_slot > ($slot_actual + 1)) {
+        return ['valido' => false, 'motivo' => 'rotado'];
+    }
+    return ['valido' => true, 'motivo' => 'ok', 'slot' => $p_slot];
 }

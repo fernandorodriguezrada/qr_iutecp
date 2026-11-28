@@ -1,9 +1,5 @@
 #!/usr/bin/env php
 <?php
-/**
- * Database Migration Runner (CLI & Web)
- * Executes pending SQL migrations in numerical order.
- */
 
 if (php_sapi_name() !== 'cli') {
     require_once __DIR__ . '/../includes/session.php';
@@ -22,8 +18,7 @@ echo "  IUTECP - Database Migration Runner     \n";
 echo "=========================================\n\n";
 
 $pdo->exec("
-    CREATE TABLE IF NOT EXISTS `migrations` (
-        `id` INT AUTO_INCREMENT PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS `migrations` (\n        `id` INT AUTO_INCREMENT PRIMARY KEY,
         `migration_name` VARCHAR(255) NOT NULL UNIQUE,
         `applied_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;

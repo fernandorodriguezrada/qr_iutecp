@@ -1,11 +1,4 @@
 <?php
-/**
- * Script para poblar la base de datos con datos de prueba realistas para:
- * - Fernando Rodríguez Rada (5to Cuatrimestre / Trayecto 5, Informática, Sección 1D1)
- * - Sus 8 compañeros de clase (cohorte reducida de 24 a 9 estudiantes)
- * - Sus profesores reales en las 8 materias de Trayecto 5
- * - Asistencias de las semanas 1 a 10 con el perfil solicitado.
- */
 
 require_once __DIR__ . '/../includes/config.php';
 
@@ -22,12 +15,6 @@ try {
     $pdo->exec("
         DELETE a FROM asistencias a
         JOIN inscripciones i ON a.inscripcion_id = i.id
-        WHERE i.estudiante_id = 2 OR i.curso_id IN ($in_duplicados)
-    ");
-
-    $pdo->exec("
-        DELETE c FROM calificaciones c
-        JOIN inscripciones i ON c.inscripcion_id = i.id
         WHERE i.estudiante_id = 2 OR i.curso_id IN ($in_duplicados)
     ");
 
@@ -57,7 +44,6 @@ try {
         JOIN inscripciones i ON a.inscripcion_id = i.id
         WHERE i.estudiante_id >= 22
     ");
-    $pdo->exec("DELETE FROM calificaciones WHERE inscripcion_id IN (SELECT id FROM inscripciones WHERE estudiante_id >= 22)");
     $pdo->exec("DELETE FROM inscripciones WHERE estudiante_id >= 22");
     $pdo->exec("DELETE FROM auditoria WHERE usuario_id >= 22");
     $pdo->exec("DELETE FROM usuarios WHERE id >= 22");
@@ -119,7 +105,7 @@ try {
     echo "   -> 8 materias y sus profesores verificados.\n";
 
     echo "5. Inscribiendo a los 9 estudiantes en las 8 materias (2026-III)...\n";
-    $inscripciones_map = []; // [estudiante_id][curso_id] => inscripcion_id
+    $inscripciones_map = [];
 
     foreach ($estudiantes as $est) {
         foreach ($materias_t5 as $mat) {
@@ -127,7 +113,7 @@ try {
             $stmt->execute([$est['id'], $mat['id']]);
             $ins_id = $stmt->fetchColumn();
             if (!$ins_id) {
-                $ins_stmt = $pdo->prepare("INSERT INTO inscripciones (estudiante_id, curso_id, periodo, estatus) VALUES (?, ?, '2026-III', 'Activa')");
+                $ins_stmt = $pdo->prepare("INSERT INTO inscripciones (estudiante_id, curso_id, periodo) VALUES (?, ?, '2026-III')");
                 $ins_stmt->execute([$est['id'], $mat['id']]);
                 $ins_id = (int)$pdo->lastInsertId();
             }
@@ -153,7 +139,7 @@ try {
         [
             'curso_id' => 48,
             'profesor_id' => 6,
-            'dia_offset' => 0, // Lunes
+            'dia_offset' => 0,
             'bloque' => 'Lunes 07:45 - 10:15',
             'hora_ini' => '07:45:00',
             'hora_fin' => '10:15:00',
@@ -162,7 +148,7 @@ try {
         [
             'curso_id' => 49,
             'profesor_id' => 7,
-            'dia_offset' => 0, // Lunes
+            'dia_offset' => 0,
             'bloque' => 'Lunes 10:15 - 11:45',
             'hora_ini' => '10:15:00',
             'hora_fin' => '11:45:00',
@@ -171,7 +157,7 @@ try {
         [
             'curso_id' => 50,
             'profesor_id' => 8,
-            'dia_offset' => 1, // Martes
+            'dia_offset' => 1,
             'bloque' => 'Martes 07:00 - 08:30',
             'hora_ini' => '07:00:00',
             'hora_fin' => '08:30:00',
@@ -180,7 +166,7 @@ try {
         [
             'curso_id' => 51,
             'profesor_id' => 9,
-            'dia_offset' => 1, // Martes
+            'dia_offset' => 1,
             'bloque' => 'Martes 08:45 - 10:15',
             'hora_ini' => '08:45:00',
             'hora_fin' => '10:15:00',
@@ -189,7 +175,7 @@ try {
         [
             'curso_id' => 52,
             'profesor_id' => 10,
-            'dia_offset' => 3, // Jueves
+            'dia_offset' => 3,
             'bloque' => 'Jueves 07:00 - 08:30',
             'hora_ini' => '07:00:00',
             'hora_fin' => '08:30:00',
@@ -198,7 +184,7 @@ try {
         [
             'curso_id' => 53,
             'profesor_id' => 11,
-            'dia_offset' => 3, // Jueves
+            'dia_offset' => 3,
             'bloque' => 'Jueves 08:45 - 10:15',
             'hora_ini' => '08:45:00',
             'hora_fin' => '10:15:00',
@@ -207,7 +193,7 @@ try {
         [
             'curso_id' => 54,
             'profesor_id' => 12,
-            'dia_offset' => 4, // Viernes
+            'dia_offset' => 4,
             'bloque' => 'Viernes 07:00 - 08:30',
             'hora_ini' => '07:00:00',
             'hora_fin' => '08:30:00',
@@ -216,7 +202,7 @@ try {
         [
             'curso_id' => 52,
             'profesor_id' => 10,
-            'dia_offset' => 4, // Viernes
+            'dia_offset' => 4,
             'bloque' => 'Viernes 08:45 - 10:15',
             'hora_ini' => '08:45:00',
             'hora_fin' => '10:15:00',
@@ -225,7 +211,7 @@ try {
         [
             'curso_id' => 55,
             'profesor_id' => 13,
-            'dia_offset' => 4, // Viernes
+            'dia_offset' => 4,
             'bloque' => 'Viernes 10:15 - 11:45',
             'hora_ini' => '10:15:00',
             'hora_fin' => '11:45:00',
@@ -248,102 +234,76 @@ try {
     $total_asistencias_insertadas = 0;
 
     for ($sem = 1; $sem <= 10; $sem++) {
-        $semanas_offset_dias = ($sem - 1) * 7;
+        $lunes_offset_dias = ($sem - 1) * 7;
+        $fecha_lunes_dt = new DateTime($fecha_base_lunes);
+        $fecha_lunes_dt->modify("+{$lunes_offset_dias} days");
 
-        foreach ($sesiones_semanales as $sIdx => $ses) {
-            $dias_total = $semanas_offset_dias + $ses['dia_offset'];
-            $fecha_sesion = date('Y-m-d', strtotime("$fecha_base_lunes + $dias_total days"));
-            $timestamp_sesion = "$fecha_sesion {$ses['hora_ini']}";
+        foreach ($sesiones_semanales as $s_idx => $ses) {
+            $fecha_sesion_dt = clone $fecha_lunes_dt;
+            $fecha_sesion_dt->modify("+{$ses['dia_offset']} days");
+            $fecha_sesion = $fecha_sesion_dt->format('Y-m-d');
 
-            $codigo_qr = 'QR_SEM_' . $sem . '_C' . $ses['curso_id'] . '_S' . $sIdx . '_' . substr(md5($fecha_sesion . $ses['bloque']), 0, 8);
-            $hora_tol = date('H:i:s', strtotime("{$ses['hora_ini']} + 10 minutes"));
+            $codigo_qr = 'QR_S' . $sem . '_C' . $ses['curso_id'] . '_' . md5($fecha_sesion . $ses['hora_ini']);
+            $hora_inicio = $ses['hora_ini'];
+            $hora_tolerancia = date('H:i:s', strtotime($hora_inicio) + 600);
+            $hora_expiracion = $ses['hora_fin'];
+            $timestamp_sesion = $fecha_sesion . ' ' . $hora_inicio;
 
             $stmt_qr->execute([
                 $ses['curso_id'],
                 $ses['profesor_id'],
                 $codigo_qr,
                 $fecha_sesion,
-                $ses['hora_ini'],
-                $hora_tol,
-                $ses['hora_fin'],
+                $hora_inicio,
+                $hora_tolerancia,
+                $hora_expiracion,
                 $sem,
                 $ses['bloque'],
                 $timestamp_sesion
             ]);
 
             foreach ($estudiantes as $est) {
-                $est_id = $est['id'];
-                $ins_id = $inscripciones_map[$est_id][$ses['curso_id']];
-
+                $ins_id = $inscripciones_map[$est['id']][$ses['curso_id']];
                 $estado = 'presente';
-                $hora_escaneo = null;
                 $justificacion = null;
+                $hora_escaneo = null;
 
-                if ($est_id === 4) {
-
-                    if ($sem === 4 && $ses['curso_id'] === 48) {
-                        $estado = 'justificado';
-                        $hora_escaneo = null;
-                        $justificacion = 'Fuerte retraso en transporte público por colisión vehicular en la autopista (vía Guarenas-Caracas). Se presentó justificativo emitido por línea de transporte.';
-                    }
-                    elseif ($sem === 7 && $ses['curso_id'] === 52 && $ses['dia_offset'] === 3) {
-                        $estado = 'justificado';
-                        $hora_escaneo = null;
-                        $justificacion = 'Cita médica odontológica especializada programada. Constancia médica y justificativo entregados a coordinación académica.';
-                    }
-                    elseif ($sem === 2 && $ses['curso_id'] === 54) {
+                if ($est['id'] === 4) {
+                    if ($sem === 3 && $ses['curso_id'] === 50) {
                         $estado = 'ausente';
                         $hora_escaneo = null;
-                    }
-                    elseif ($ses['es_temprana']) {
-                        $es_tarde_hoy = ($sem % 2 === 1 && ($sIdx % 3 === 0 || $sem === 5 || $sem === 9));
-                        if ($es_tarde_hoy) {
-                            $estado = 'tarde';
-                            $min_late = rand(11, 19);
-                            $hora_escaneo = date('H:i:s', strtotime("{$ses['hora_ini']} + $min_late minutes"));
-                        } else {
-                            $estado = 'presente';
-                            $min_early = rand(2, 8);
-                            $hora_escaneo = date('H:i:s', strtotime("{$ses['hora_ini']} + $min_early minutes"));
-                        }
-                    } else {
-                        if ($sem === 8 && $ses['curso_id'] === 49) {
-                            $estado = 'tarde';
-                            $hora_escaneo = date('H:i:s', strtotime("{$ses['hora_ini']} + 12 minutes"));
-                        } else {
-                            $estado = 'presente';
-                            $min_early = rand(1, 6);
-                            $hora_escaneo = date('H:i:s', strtotime("{$ses['hora_ini']} + $min_early minutes"));
-                        }
-                    }
-
-                } else {
-
-                    $seed = ($est_id * 100) + ($sem * 10) + $sIdx;
-                    mt_srand($seed);
-                    $roll = mt_rand(1, 100);
-
-                    if ($roll <= 62) {
+                    } elseif ($sem === 7 && $ses['curso_id'] === 54) {
+                        $estado = 'justificada';
+                        $justificacion = 'Constancia médica validada por Coordinación';
+                        $hora_escaneo = null;
+                    } elseif ($sem === 2 && $ses['es_temprana']) {
                         $estado = 'tarde';
-                        $min_late = mt_rand(11, 26);
-                        $hora_escaneo = date('H:i:s', strtotime("{$ses['hora_ini']} + $min_late minutes"));
-                    } elseif ($roll <= 88) {
+                        $minutos_retraso = rand(4, 8);
+                        $hora_escaneo = date('H:i:s', strtotime($hora_inicio) + (60 * $minutos_retraso));
+                    } elseif ($sem === 6 && $ses['curso_id'] === 48) {
+                        $estado = 'tarde';
+                        $minutos_retraso = rand(5, 9);
+                        $hora_escaneo = date('H:i:s', strtotime($hora_inicio) + (60 * $minutos_retraso));
+                    } else {
                         $estado = 'presente';
-                        $min_ok = mt_rand(3, 9);
-                        $hora_escaneo = date('H:i:s', strtotime("{$ses['hora_ini']} + $min_ok minutes"));
-                    } elseif ($roll <= 95) {
+                        $minutos_presente = rand(1, 3);
+                        $hora_escaneo = date('H:i:s', strtotime($hora_inicio) + (60 * $minutos_presente));
+                    }
+                } else {
+                    $rand_num = rand(1, 100);
+                    if ($rand_num <= 85) {
+                        $estado = 'presente';
+                        $hora_escaneo = date('H:i:s', strtotime($hora_inicio) + (60 * rand(1, 4)));
+                    } elseif ($rand_num <= 93) {
+                        $estado = 'tarde';
+                        $hora_escaneo = date('H:i:s', strtotime($hora_inicio) + (60 * rand(5, 9)));
+                    } elseif ($rand_num <= 98) {
                         $estado = 'ausente';
                         $hora_escaneo = null;
                     } else {
-                        $estado = 'justificado';
+                        $estado = 'justificada';
+                        $justificacion = 'Motivo de salud / permiso institucional';
                         $hora_escaneo = null;
-                        $justificaciones_ej = [
-                            'Quebranto de salud / malestar general notificado.',
-                            'Dificultad de traslado y transporte interurbano.',
-                            'Trámites de trabajo / diligencia personal justificada.',
-                            'Cita médica personal.'
-                        ];
-                        $justificacion = $justificaciones_ej[mt_rand(0, count($justificaciones_ej) - 1)];
                     }
                 }
 
@@ -365,27 +325,6 @@ try {
     }
 
     echo "   -> Total asistencias insertadas: $total_asistencias_insertadas\n";
-
-    echo "7. Asignando historial académico previo (Niveles 1-4) a los 8 compañeros...\n";
-    $cursos_previos = $pdo->query("SELECT id FROM cursos WHERE carrera_id = 4 AND trayecto BETWEEN 1 AND 4 AND activo = 1")->fetchAll(PDO::FETCH_COLUMN);
-
-    $stmt_ins_prev = $pdo->prepare("SELECT id FROM inscripciones WHERE estudiante_id = ? AND curso_id = ? AND periodo = '2026-I'");
-    $stmt_add_ins_prev = $pdo->prepare("INSERT INTO inscripciones (estudiante_id, curso_id, periodo, estatus) VALUES (?, ?, '2026-I', 'Activa')");
-    $stmt_add_cal_prev = $pdo->prepare("INSERT INTO calificaciones (inscripcion_id, nota, estatus) VALUES (?, ?, 'Aprobada') ON DUPLICATE KEY UPDATE estatus = 'Aprobada'");
-
-    foreach ($estudiantes as $est) {
-        if ($est['id'] === 4) continue; // Fernando ya los tiene
-        foreach ($cursos_previos as $cId) {
-            $stmt_ins_prev->execute([$est['id'], $cId]);
-            $insId = $stmt_ins_prev->fetchColumn();
-            if (!$insId) {
-                $stmt_add_ins_prev->execute([$est['id'], $cId]);
-                $insId = (int)$pdo->lastInsertId();
-            }
-            $stmt_add_cal_prev->execute([$insId, rand(12, 18)]);
-        }
-    }
-    echo "   -> Historial académico previo sincronizado.\n";
 
     $pdo->commit();
     echo "\n=== PROCESO COMPLETADO EXITOSAMENTE ===\n";

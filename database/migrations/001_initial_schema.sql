@@ -55,7 +55,6 @@ CREATE TABLE IF NOT EXISTS `usuarios` (
     `password_hash` VARCHAR(255) NOT NULL,
     `password_temporal` TINYINT(1) DEFAULT 1,
     `activo` TINYINT(1) DEFAULT 1,
-    `es_nuevo_ingreso` TINYINT(1) DEFAULT 0,
     `creado_por` INT DEFAULT NULL,
     `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -91,13 +90,26 @@ CREATE TABLE IF NOT EXISTS `periodos` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `codigo` VARCHAR(10) NOT NULL UNIQUE,
     `fecha_inicio` DATE NOT NULL,
-    `fecha_inicio_nuevos` DATE DEFAULT NULL,
     `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;
 
-INSERT INTO `periodos` (`codigo`, `fecha_inicio`, `fecha_inicio_nuevos`) VALUES
-('2026-III', '2026-09-07', '2026-09-14')
+INSERT INTO `periodos` (`codigo`, `fecha_inicio`) VALUES
+('2026-III', '2026-09-07')
 ON DUPLICATE KEY UPDATE `fecha_inicio` = VALUES(`fecha_inicio`);
+
+CREATE TABLE IF NOT EXISTS `periodo_pausas` (
+    `id` INT AUTO_INCREMENT PRIMARY KEY,
+    `periodo_codigo` VARCHAR(10) NOT NULL,
+    `fecha_inicio` DATE NOT NULL,
+    `fecha_fin` DATE DEFAULT NULL,
+    `motivo` VARCHAR(255) DEFAULT NULL,
+    `creado_por` INT DEFAULT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    KEY `idx_pausa_periodo` (`periodo_codigo`),
+    KEY `idx_pausa_creado_por` (`creado_por`),
+    CONSTRAINT `periodo_pausas_ibfk_1` FOREIGN KEY (`periodo_codigo`) REFERENCES `periodos` (`codigo`) ON DELETE CASCADE,
+    CONSTRAINT `periodo_pausas_ibfk_2` FOREIGN KEY (`creado_por`) REFERENCES `usuarios` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;
 
 -- ------------------------------------------------------------------------------
 -- 6. Table structure for: cursos
@@ -190,34 +202,7 @@ CREATE TABLE IF NOT EXISTS `configuracion_profesor` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;
 
 -- ------------------------------------------------------------------------------
--- 11. Table structure for: calificaciones
--- ------------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS `calificaciones` (
-    `id` INT AUTO_INCREMENT PRIMARY KEY,
-    `inscripcion_id` INT NOT NULL,
-    `nota_final` DECIMAL(4,2) DEFAULT NULL,
-    `estatus` ENUM('Aprobada','Reprobada','Remedial','Retirada') DEFAULT NULL,
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY `unique_calificacion` (`inscripcion_id`),
-    CONSTRAINT `calificaciones_ibfk_1` FOREIGN KEY (`inscripcion_id`) REFERENCES `inscripciones` (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;
-
--- ------------------------------------------------------------------------------
--- 12. Table structure for: prerrequisitos
--- ------------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS `prerrequisitos` (
-    `id` INT AUTO_INCREMENT PRIMARY KEY,
-    `curso_id` INT NOT NULL,
-    `requiere_codigo` VARCHAR(50) DEFAULT NULL,
-    `nivel_requerido` INT DEFAULT NULL,
-    `creditos_minimos` INT DEFAULT NULL,
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    KEY `curso_id` (`curso_id`),
-    CONSTRAINT `prerrequisitos_ibfk_1` FOREIGN KEY (`curso_id`) REFERENCES `cursos` (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;
-
--- ------------------------------------------------------------------------------
--- 13. Table structure for: auditoria
+-- 11. Table structure for: auditoria
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `auditoria` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -231,3 +216,10 @@ CREATE TABLE IF NOT EXISTS `auditoria` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
+
+CREATE TABLE IF NOT EXISTS `sesiones_php` (
+  `id` varchar(128) NOT NULL PRIMARY KEY,
+  `data` mediumtext NOT NULL,
+  `updated_at` int(11) NOT NULL,
+  KEY `idx_updated_at` (`updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

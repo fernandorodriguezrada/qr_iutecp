@@ -2,24 +2,21 @@
 
 date_default_timezone_set("America/Caracas");
 
-$http_host = $_SERVER['HTTP_HOST'] ?? '';
+define('APP_ENV', getenv('APP_ENV') ?: 'development');
+define('DB_HOST', getenv('DB_HOST') ?: 'db');
+define('DB_NAME', getenv('DB_NAME') ?: 'db');
+define('DB_USER', getenv('DB_USER') ?: 'db');
+define('DB_PASS', getenv('DB_PASS') !== false ? getenv('DB_PASS') : 'db');
 
-if (strpos($http_host, 'asistenciasiutecp') !== false || strpos($http_host, 'rf.gd') !== false || strpos($http_host, 'infinityfree') !== false) {
-    define('DB_HOST', 'sql113.infinityfree.com');
-    define('DB_NAME', 'if0_41945777_iutecp_db');
-    define('DB_USER', 'if0_41945777');
-    define('DB_PASS', 'dgJIg6Kn8O');
-} else {
-    define('DB_HOST', getenv('DB_HOST') ?: 'db');
-    define('DB_NAME', getenv('DB_NAME') ?: 'db');
-    define('DB_USER', getenv('DB_USER') ?: 'db');
-    define('DB_PASS', getenv('DB_PASS') !== false ? getenv('DB_PASS') : 'db');
-}
+$qr_rot_env = (int)(getenv('QR_ROTATION_SECONDS') ?: 15);
+define('QR_ROTATION_SECONDS', max(5, min(60, $qr_rot_env)));
 
 define('DB_CHARSET', 'utf8mb4');
 define('APP_NAME', 'Sistema QR IUTECP');
 
-$is_https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ($_SERVER['SERVER_PORT'] ?? '') === '443';
+$is_https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || ($_SERVER['SERVER_PORT'] ?? '') === '443'
+    || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
 $scheme = $is_https ? 'https' : 'http';
 $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
 define('APP_URL', "$scheme://$host");
@@ -34,5 +31,10 @@ try {
     ]);
     $pdo->exec("SET time_zone = '-04:00'");
 } catch (PDOException $e) {
+    error_log('[QR-IUTECP] Error de conexión BD: ' . $e->getMessage());
+    http_response_code(503);
+    if (APP_ENV === 'production') {
+        die("Error de conexión con el servidor. Intente nuevamente más tarde.");
+    }
     die("Error de conexión a la base de datos: " . $e->getMessage());
 }

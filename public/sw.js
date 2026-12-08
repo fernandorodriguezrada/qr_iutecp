@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qr-iutecp-v6';
+const CACHE_NAME = 'qr-iutecp-v8';
 const STATIC_ASSETS = [
     '/index.php',
     '/assets/css/style.css',

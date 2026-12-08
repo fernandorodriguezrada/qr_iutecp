@@ -1109,11 +1109,14 @@ html.mobile-app-html::-webkit-scrollbar {
   list-style: none;
   padding: 10px 15px;
   border-top: 1px solid var(--border-color);
-  max-height: 280px; 
+  max-height: 319px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
   touch-action: pan-y;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #bbb #f1f1f1;
 }
 
 .weeks-list::-webkit-scrollbar {
